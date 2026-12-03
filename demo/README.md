@@ -29,8 +29,10 @@ with `VITE_RD_STATIC_DEMO=1`:
 
 - password mode only; the hash / `serverKeyVerifier` UI and the
   `/api/rustdesk/credential` fetch are not available;
-- no backend and no analytics; the demo does not read or write localStorage or
-  sessionStorage, so every field resets on reload;
+- no backend and no analytics; by default the demo writes nothing to
+  localStorage/sessionStorage, so every field resets on reload. You can opt in
+  to “Remember non-password fields” in the form; only non-secret values are
+  stored, and switching back to “Nothing is saved” removes them;
 - the password is used only in the page to derive the login response for the
   server entered; it is not stored, logged, or sent to us or any third party;
 - served over HTTPS, so only `wss://` RustDesk endpoints work. Use a TLS-enabled
@@ -106,12 +108,16 @@ password or server key.
 
 ## Persistence and credential handling
 
-- On Connect, all form fields **except Password** are saved under
-  `localStorage['rustdesk-web-react.demo.form.v1']`; on the next page load they
-  override the `VITE_RD_*` defaults. This includes Server Key and Salt. Clear
-  that key in DevTools to go back to the env defaults. The save/load field list
-  is one constant; the password and the fetched hash/verifier are outside it.
-  The static Pages demo disables both load and save, so fields reset on reload.
+- **Browser storage** defaults to “Nothing is saved in this browser; fields
+  reset on reload.” Selecting “Remember non-password fields in localStorage”
+  persists all form fields **except Password** under
+  `localStorage['rustdesk-web-react.demo.form.v1']` and the capture module
+  choices under `rustdesk-web-react.demo.capture.v1`; on the next page load they
+  override the `VITE_RD_*` defaults. This includes Server Key and the capture
+  settings. Switching back to the default removes those keys. The save/load
+  field list is one constant; the password and the fetched hash/verifier are
+  outside it and are never stored. The static Pages demo uses the same opt-in
+  choice (default off).
 - The viewer chunk (and its protocol/renderer dependencies) loads on Connect,
   not with the initial form.
 - Password and the fetched hash/verifier are React state only. They are never

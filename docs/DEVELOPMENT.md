@@ -124,9 +124,9 @@ npm run dev          # demo，http://localhost:5173
 - demo 通过别名直接引用 `src/`，修改库代码无需先 build。
 - 静态演示（GitHub Pages）：
   `VITE_RD_STATIC_DEMO=1 VITE_RD_BASE=/rustdesk-web-react/ npm run build:demo`
-  产出 `demo/dist`；静态模式仅密码、无后端 API、不读写
-  localStorage/sessionStorage。`.github/workflows/pages.yml` 在 push 到 `master`
-  时自动部署。
+  产出 `demo/dist`；静态模式仅密码、无后端 API，默认不读写
+  localStorage/sessionStorage；表单里可显式选择记住非密码字段。
+  `.github/workflows/pages.yml` 在 push 到 `master` 时自动部署。
 
 ## 目录
 
@@ -666,8 +666,9 @@ npm run dev          # demo，http://localhost:5173
   Asset Base URL 表单。提交后以表单快照挂载 `<RustDeskViewer autoConnect/>`
   （viewer/protocol/renderer 代码懒加载，不进入表单首屏）；“Change
   settings”卸载 viewer（dispose session/socket）并回到表单。
-- 持久化/密码：提交时只把非密码字段写入 localStorage，密码仅存在于 React
-  state/session config，提交后清空，不写 storage/URL/console；
+- 持久化/密码：默认不写任何 storage；表单选择“Remember non-password fields”
+  后才把非密码字段与捕获模块选项写入 localStorage，切回默认会删除这些 key。
+  密码仅存在于 React state/session config，提交后清空，不写 storage/URL/console；
   `VITE_RD_*` 是首次默认值，模板见 `demo/.env.example`，用户复制为
   gitignored 的 `demo/.env.local`。HTTP/HTTPS/WSS、LAN、端口偏移、混合
   内容、安全上下文/剪贴板、资源同源与排错见

@@ -13,6 +13,7 @@
 import {
   lazy,
   Suspense,
+  useEffect,
   useRef,
   useState,
   type FormEvent,
@@ -34,6 +35,7 @@ const env = import.meta.env;
 const STATIC_DEMO = env.VITE_RD_STATIC_DEMO === '1';
 const STORAGE_KEY = 'rustdesk-web-react.demo.form.v1';
 const CAPTURE_STORAGE_KEY = 'rustdesk-web-react.demo.capture.v1';
+const PERSIST_STORAGE_KEY = 'rustdesk-web-react.demo.persist.v1';
 
 interface CapturePrefs {
   screenshot: boolean;
@@ -132,10 +134,19 @@ function decoderSimdFromUrl(): boolean | undefined {
   return undefined;
 }
 
-/** Env values are first-run defaults; later form submissions win. */
+/** The explicit opt-in flag; absent/false means nothing is saved. */
+function loadRememberFields(): boolean {
+  try {
+    return localStorage.getItem(PERSIST_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Env values are first-run defaults; saved non-password fields win when opted in. */
 function loadForm(): FormValues {
   const values = environmentDefaults();
-  if (STATIC_DEMO) return values;
+  if (!loadRememberFields()) return values;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return values;
@@ -153,9 +164,23 @@ function loadForm(): FormValues {
   return values;
 }
 
+/** Remove every demo preference, including capture module choices. */
+function clearDemoStorage(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(CAPTURE_STORAGE_KEY);
+    localStorage.removeItem(PERSIST_STORAGE_KEY);
+  } catch {
+    // Persistence is a convenience; never block the form.
+  }
+}
+
 /** FIELD_KEYS is the allow-list; the password is not part of FormValues. */
-function saveForm(values: FormValues): void {
-  if (STATIC_DEMO) return;
+function saveForm(values: FormValues, remember: boolean): void {
+  if (!remember) {
+    clearDemoStorage();
+    return;
+  }
   try {
     localStorage.setItem(
       STORAGE_KEY,
@@ -163,13 +188,14 @@ function saveForm(values: FormValues): void {
         Object.fromEntries(FIELD_KEYS.map((field) => [field, values[field]])),
       ),
     );
+    localStorage.setItem(PERSIST_STORAGE_KEY, '1');
   } catch {
     // Persistence is a convenience; never block connecting.
   }
 }
 
-function loadCapturePrefs(): CapturePrefs {
-  if (STATIC_DEMO) return { ...DEFAULT_CAPTURE_PREFS };
+function loadCapturePrefs(remember: boolean): CapturePrefs {
+  if (!remember) return { ...DEFAULT_CAPTURE_PREFS };
   try {
     const raw = localStorage.getItem(CAPTURE_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_CAPTURE_PREFS };
@@ -198,7 +224,6 @@ function loadCapturePrefs(): CapturePrefs {
 }
 
 function saveCapturePrefs(prefs: CapturePrefs): void {
-  if (STATIC_DEMO) return;
   try {
     localStorage.setItem(CAPTURE_STORAGE_KEY, JSON.stringify(prefs));
   } catch {
@@ -392,12 +417,15 @@ function StaticDemoPrivacyNotice() {
     >
       <p>
         <strong>Privacy:</strong> This demo runs entirely in your browser, with
-        no backend and no analytics. It does not save any form data: nothing is
-        written to localStorage, sessionStorage, the URL, or logs. Your
-        password is used only in this tab to compute the login response for the
-        RustDesk server you enter and is never sent to us or any third party;
-        the login response goes only to that server and its relay. All fields
-        reset when you reload or close the tab.
+        no backend and no analytics. By default it saves no form data: nothing
+        is written to localStorage, sessionStorage, the URL, or logs, and all
+        fields reset when you reload or close the tab. You may explicitly opt
+        in to “Remember non-password fields”, which stores only the non-secret
+        form values (server, key, relay, device id and capture choices) in
+        localStorage; the password and fetched hash/verifier are never stored.
+        Your password is used only in this tab to compute the login response
+        for the RustDesk server you enter and is never sent to us or any third
+        party; the login response goes only to that server and its relay.
       </p>
       <p>
         This page is served over HTTPS, so it can only connect to{' '}
@@ -427,6 +455,7 @@ function StaticDemoPrivacyNotice() {
 }
 
 export function App() {
+  const [rememberFields, setRememberFields] = useState(loadRememberFields);
   const [form, setForm] = useState<FormValues>(loadForm);
   const [password, setPassword] = useState(
     () => (STATIC_DEMO ? '' : env.VITE_RD_PASSWORD ?? ''),
@@ -435,8 +464,9 @@ export function App() {
     useState<HashCredential | null>(null);
   const [hashLoading, setHashLoading] = useState(false);
   const [hashError, setHashError] = useState<string | null>(null);
-  const [capturePrefs, setCapturePrefs] =
-    useState<CapturePrefs>(loadCapturePrefs);
+  const [capturePrefs, setCapturePrefs] = useState<CapturePrefs>(() =>
+    loadCapturePrefs(rememberFields),
+  );
   const [activeModules, setActiveModules] = useState<
     readonly RustDeskViewerModule<any>[]
   >([]);
@@ -444,6 +474,11 @@ export function App() {
   const [captureError, setCaptureError] = useState<string | null>(null);
   const viewerRef = useRef<RustDeskViewerRef>(null);
   const [active, setActive] = useState<RustDeskSessionConfig | null>(null);
+
+  // Default mode promises "nothing is saved"; remove any legacy keys once.
+  useEffect(() => {
+    if (!rememberFields) clearDemoStorage();
+  }, [rememberFields]);
   const mode = STATIC_DEMO ? 'password' : modeFromValue(form.credentialMode);
   const passwordLabel = STATIC_DEMO
     ? 'Password (not stored or logged; used only in this browser)'
@@ -481,9 +516,19 @@ export function App() {
   ): void => {
     setCapturePrefs((current) => {
       const next = { ...current, [key]: enabled };
-      saveCapturePrefs(next);
+      if (rememberFields) saveCapturePrefs(next);
       return next;
     });
+  };
+
+  const updateRememberFields = (enabled: boolean): void => {
+    setRememberFields(enabled);
+    if (enabled) {
+      saveForm(normalized(form), true);
+      saveCapturePrefs(capturePrefs);
+    } else {
+      clearDemoStorage();
+    }
   };
 
   const prepareHashCredential = async (): Promise<void> => {
@@ -540,7 +585,7 @@ export function App() {
         verifier: payload.serverKeyVerifier.verifier,
       });
       setForm(values);
-      saveForm(values);
+      saveForm(values, rememberFields);
     } catch (error) {
       setHashCredential(null);
       setHashError(
@@ -573,7 +618,7 @@ export function App() {
       );
       return;
     }
-    saveForm(values);
+    saveForm(values, rememberFields);
     setForm(values);
     setFormError(null);
     setHashError(null);
@@ -1028,6 +1073,40 @@ export function App() {
             />
           )}
 
+          <div
+            className="demo-field"
+            role="radiogroup"
+            aria-label="Browser storage"
+          >
+            <span>Browser storage</span>
+            <div className="demo-radio-group">
+              <label className="demo-radio">
+                <input
+                  type="radio"
+                  name="rd-persist"
+                  value="none"
+                  checked={!rememberFields}
+                  onChange={() => updateRememberFields(false)}
+                />
+                Nothing is saved in this browser; fields reset on reload.
+              </label>
+              <label className="demo-radio">
+                <input
+                  type="radio"
+                  name="rd-persist"
+                  value="local"
+                  checked={rememberFields}
+                  onChange={() => updateRememberFields(true)}
+                />
+                Remember non-password fields in localStorage.
+              </label>
+            </div>
+            <span className="demo-field-hint">
+              The password and fetched hash/verifier are never stored in either
+              mode.
+            </span>
+          </div>
+
           {formError ? (
             <p className="demo-error" role="alert">
               {formError}
@@ -1044,9 +1123,9 @@ export function App() {
               {modulesLoading ? 'Loading modules…' : 'Connect'}
             </button>
             <span className="demo-note">
-              {STATIC_DEMO
-                ? 'Nothing is saved in this browser; fields reset on reload. The password is never stored.'
-                : 'Non-credential fields are remembered in this browser. The password and fetched hash/verifier are never stored.'}
+              {rememberFields
+                ? 'Non-password fields are remembered in this browser. The password and fetched hash/verifier are never stored.'
+                : 'Nothing is saved in this browser; fields reset on reload. The password is never stored.'}
             </span>
           </div>
         </form>

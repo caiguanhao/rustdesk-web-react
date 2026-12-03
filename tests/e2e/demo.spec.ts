@@ -71,6 +71,32 @@ test('external capture mode registers headless modules without toolbar buttons',
   }
 });
 
+test('browser storage defaults to none and clears when switched back', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await expect(
+    page.locator('input[name="rd-persist"][value="none"]'),
+  ).toBeChecked();
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+
+  await page.fill('#rd-server', 'example.test:21116');
+  await page.check('input[name="rd-persist"][value="local"]');
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem('rustdesk-web-react.demo.form.v1'),
+    ),
+  ).not.toBeNull();
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem('rustdesk-web-react.demo.persist.v1'),
+    ),
+  ).toBe('1');
+
+  await page.check('input[name="rd-persist"][value="none"]');
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+});
+
 test('demo form connects and never stores the password', async ({ page }) => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   if (!server.address()) await once(server, 'listening');
@@ -100,6 +126,7 @@ test('demo form connects and never stores the password', async ({ page }) => {
     await page.fill('#rd-id', '123456789');
     await page.fill('#rd-password', PASSWORD);
     await page.fill('#rd-asset-base', '/rustdesk-assets/');
+    await page.check('input[name="rd-persist"][value="local"]');
     await page.click('#rd-connect');
 
     const viewer = page.locator('[data-rustdesk-viewer]');
