@@ -41,6 +41,22 @@
       "types": "./dist/core.d.ts",
       "import": "./dist/core.js"
     },
+    "./capture": {
+      "types": "./dist/capture.d.ts",
+      "import": "./dist/capture.js"
+    },
+    "./modules": {
+      "types": "./dist/react/modules/index.d.ts",
+      "import": "./dist/react/modules/index.js"
+    },
+    "./modules/screenshot": {
+      "types": "./dist/react/modules/screenshot.d.ts",
+      "import": "./dist/react/modules/screenshot.js"
+    },
+    "./modules/recording": {
+      "types": "./dist/react/modules/recording.d.ts",
+      "import": "./dist/react/modules/recording.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

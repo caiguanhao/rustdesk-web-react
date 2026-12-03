@@ -144,6 +144,19 @@ export default defineConfig(({ mode }) => {
     build: { target: 'es2020' },
     resolve: {
       alias: [
+        {
+          find: 'rustdesk-web-react/modules/screenshot',
+          replacement: here('../src/react/modules/screenshot.tsx'),
+        },
+        {
+          find: 'rustdesk-web-react/modules/recording',
+          replacement: here('../src/react/modules/recording.tsx'),
+        },
+        {
+          find: 'rustdesk-web-react/modules',
+          replacement: here('../src/react/modules/index.ts'),
+        },
+        { find: 'rustdesk-web-react/capture', replacement: here('../src/capture.ts') },
         { find: 'rustdesk-web-react/core', replacement: here('../src/core.ts') },
         { find: 'rustdesk-web-react', replacement: here('../src/index.ts') },
       ],

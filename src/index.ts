@@ -17,3 +17,13 @@ export type {
   UseRustDeskSessionOptions,
   UseRustDeskSessionResult,
 } from './react/useRustDeskSession.js';
+export type {
+  CaptureInfo,
+  CaptureResult,
+  CaptureSource,
+  RustDeskViewerModule,
+  RustDeskViewerModuleProps,
+  RustDeskViewerModuleSetupResult,
+  RustDeskViewerRuntime,
+  RustDeskViewerRuntimeState,
+} from './react/modules/types.js';

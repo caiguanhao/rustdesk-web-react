@@ -325,3 +325,50 @@ describe('MVP field additions', () => {
     expect(frame.vp9s?.frames[0]?.key).toBe(true);
   });
 });
+
+describe('screenshot protocol additions (P6)', () => {
+  it('encodes Message field 29 with the ScreenshotRequest payload', () => {
+    const bytes = message.Message.encode(
+      message.Message.fromPartial({
+        screenshot_request: message.ScreenshotRequest.fromPartial({
+          display: 2,
+          sid: 'abc',
+        }),
+      }),
+    ).finish();
+    expect(Array.from(bytes.slice(0, 2))).toEqual([0xea, 0x01]);
+    const decoded = message.Message.decode(bytes);
+    expect(decoded.screenshot_request).toEqual({ display: 2, sid: 'abc' });
+  });
+
+  it('encodes Message field 30 with PNG bytes and JSON base64', () => {
+    const response = message.ScreenshotResponse.fromPartial({
+      sid: 'sid-1',
+      data: Uint8Array.from([0x89, 0x50, 0x4e, 0x47]),
+    });
+    const bytes = message.Message.encode(
+      message.Message.fromPartial({ screenshot_response: response }),
+    ).finish();
+    expect(Array.from(bytes.slice(0, 2))).toEqual([0xf2, 0x01]);
+    const decoded = message.Message.decode(bytes);
+    expect(decoded.screenshot_response?.sid).toBe('sid-1');
+    expect(Array.from(decoded.screenshot_response?.data ?? [])).toEqual([
+      0x89, 0x50, 0x4e, 0x47,
+    ]);
+
+    const json = message.ScreenshotResponse.toJSON(response) as { data: string };
+    expect(
+      Array.from(message.ScreenshotResponse.fromJSON(json).data),
+    ).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it('keeps error responses in msg', () => {
+    const decoded = message.ScreenshotResponse.decode(
+      message.ScreenshotResponse.encode(
+        message.ScreenshotResponse.fromPartial({ sid: 's', msg: 'busy' }),
+      ).finish(),
+    );
+    expect(decoded).toMatchObject({ sid: 's', msg: 'busy' });
+    expect(decoded.data.length).toBe(0);
+  });
+});

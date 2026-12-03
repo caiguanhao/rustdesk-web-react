@@ -186,6 +186,11 @@ export class VideoRenderer implements VideoSink {
     return this.currentLayout;
   }
 
+  /** True once at least one decoded frame has been drawn. */
+  get hasFrame(): boolean {
+    return !this.disposed && this.currentFrame !== null;
+  }
+
   /** Native fullscreen or the CSS viewport-fill fallback is always available. */
   get fullscreenSupported(): boolean {
     return !this.disposed;

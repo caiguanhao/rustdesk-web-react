@@ -18,6 +18,8 @@ control into an existing React admin application.
 - The host application supplies `server`, `serverKey`, `id`, and `password`; the library
   itself has no account system or device list.
 - ✅ Supported: video + mouse/keyboard + iOS/Android touch + two-way text clipboard.
+- ✅ Optional modules: protocol-first screenshot (canvas fallback) and video-only screen
+  recording. Importing the module subpath is opt-in; unused modules are not bundled.
 - ❌ Not supported: audio, multiple displays, file transfer.
 
 ## Quick start
@@ -153,6 +155,35 @@ the key from the browser, terminate the connection at a server-side gateway.
 Headless (bring your own UI): import `RustDeskSession` from `rustdesk-web-react/core`;
 see [docs/API.md](docs/API.md#rustdesksession) for the full signatures and events of
 `connect`/`setVideoSink`/`on`/`bindInputs`.
+
+**Screenshot and recording modules (opt-in)**
+
+`RustDeskViewer` does not import capture code by default. Import only the module(s) you
+need; the other module stays out of the bundle:
+
+```tsx
+import { RustDeskViewer } from 'rustdesk-web-react';
+import { createScreenshotModule } from 'rustdesk-web-react/modules/screenshot';
+import { createRecordingModule } from 'rustdesk-web-react/modules/recording';
+
+<RustDeskViewer
+  server="rd.example.com"
+  id="123456789"
+  password="<device password>"
+  modules={[
+    createScreenshotModule({ controls: true, mode: 'auto' }),
+    createRecordingModule({ controls: true }),
+  ]}
+/>
+```
+
+`controls` defaults to `false`: registering a module only exposes its imperative API
+(`viewerRef.current?.getModuleApi('recording')`) without adding viewer buttons. External
+buttons can call `start()` / `stop()` and upload the returned Blob. Built-in controls
+download by default; `onCapture` / `onComplete` replace the download. Use
+`import('rustdesk-web-react/modules/recording')` for a lazy chunk, and
+`rustdesk-web-react/capture` for the low-level `canvas.toBlob` / MediaRecorder helpers.
+See [docs/API.md](docs/API.md) for the module contract, options, and full examples.
 
 Local demo (repository checkout): `npm run dev` opens the form; the `VITE_RD_*`
 template is in `demo/.env.example`, with usage in `demo/README.md`. Do not commit

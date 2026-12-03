@@ -67,7 +67,21 @@ test('decodes VP9 fixtures and renders a non-blank letterboxed canvas', async ({
   expect(box!.width).toBeCloseTo(360, 0);
   expect(box!.height).toBeCloseTo(360, 0);
 
-  expect(result.released).toBe(result.frames.length + result.fpsFrames);
+  // toBlob captures the same pixels as the canvas readback, and the Blob is a
+  // real PNG (signature, non-zero size).
+  expect(result.screenshot.type).toBe('image/png');
+  expect(result.screenshot.size).toBeGreaterThan(0);
+  expect(result.screenshot.signature).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  expect(result.screenshot.pixel).toEqual(result.frames.at(-1)!.pixel);
+
+  // MediaRecorder records a non-empty video Blob from captureStream.
+  expect(result.recording.supported).toBe(true);
+  expect(result.recording.mimeType).toMatch(/^video\//);
+  expect(result.recording.size).toBeGreaterThan(0);
+
+  expect(result.released).toBe(
+    result.frames.length + result.fpsFrames + result.recordingFrames,
+  );
   expect(result.fpsFrames).toBeGreaterThan(0);
   expect(result.fps).toBeGreaterThan(0);
   expect(errors).toEqual([]);

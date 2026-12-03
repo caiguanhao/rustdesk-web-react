@@ -6,14 +6,16 @@
 [DEPLOYMENT.md](DEPLOYMENT.md)、[TROUBLESHOOTING.md](TROUBLESHOOTING.md)、
 [PERFORMANCE.md](PERFORMANCE.md) 与 [AGPL.md](AGPL.md)。
 
-## 当前状态（仓库开发信息，2026-11-20）
+## 当前状态（仓库开发信息，2026-12-03）
 
 - 包脚手架/构建/测试已就绪：Vite library mode、tsconfig strict、Vitest、
   Playwright、`rustdesk-react copy-assets` CLI；公共入口为 `.`
-  （`src/index.ts`）和 `./core`（`src/core.ts`）。
+  （`src/index.ts`）和 `./core`（`src/core.ts`），另有按需加载的
+  `./capture`、`./modules/screenshot`、`./modules/recording`、`./modules`。
 - `RustDeskViewer` 已可嵌入宿主 React 页面：canvas/letterbox、状态与密码
-  覆盖层、错误重试、工具栏、输入/触摸/IME/剪贴板接线和 ref 命令均可用；
-  真实 iOS/Android 触摸/软键盘/剪贴板已通过真机验收。
+  覆盖层、错误重试、工具栏、输入/触摸/IME/剪贴板接线、模块扩展和 ref 命令
+  均可用；内置截图（协议优先 + canvas 回退）与录屏模块默认 `controls:false`，
+  只注册 API；真实 iOS/Android 触摸/软键盘/剪贴板已通过真机验收。
 - 硬约束：仅 VP9、库内不使用 Flutter/CanvasKit/gstatic/FFmpeg WASM；最终验收只读连接用户现有 hbbs/client。
 
 ## API 入口
@@ -27,8 +29,12 @@
 - 完整字段/默认值/事件/错误码见 **[API.md](API.md)**。源码入口：
   `src/session/options.ts`（配置）、`src/session/state.ts`（状态）、
   `src/session/errors.ts`（错误码）。
-- `npm run build` 后 `dist/` 同时包含 ESM（`index.js`、`core.js`）和对应的
-  `.d.ts`；`core.js` 不 import React。
+- 可选子路径：`rustdesk-web-react/capture`（React-free 捕获工具）、
+  `.../modules/screenshot`、`.../modules/recording`（独立入口，按需加载）、
+  `.../modules`（同时导出两者的便利桶）。主入口不 import 这些实现。
+- `npm run build` 后 `dist/` 同时包含 ESM（`index.js`、`core.js`、
+  `capture.js`、`react/modules/*.js`）和对应的 `.d.ts`；`core.js` 不 import
+  React。
 
 
 ## 实现记录
@@ -744,6 +750,40 @@ npm run dev           # 打开 demo，填写 Server/Server Key/Device ID/Passwor
 - `npm run log-server` + `test-fixtures/remote-input-test.html`：被控端输入
   日志页（坐标网格/键盘/IME/剪贴板），事件写入
   `.local/remote-input-events.jsonl`；真实桌面输入验收留给 P5。
+
+## 截图与录屏模块（P6）
+
+- 协议：`src/protocol/message.ts` 手工补齐 `ScreenshotRequest`（display/sid）/
+  `ScreenshotResponse`（sid/msg/data）的 ts-proto 风格编解码，并接入
+  `Message` 字段 29/30（tag `234`/`242`）。默认 undefined，v1 fixture 字节不变；
+  `src/protocol/NOTICE.md` 记录本地修改。
+- Session：`src/session/screenshot.ts` 做版本比较（对端 ≥ 1.4.0）、默认 5s 超时；
+  `RustDeskSession.takeScreenshot({display?,timeoutMs?})` 先注册 pending 再发送，
+  按 sid 结算 PNG Blob；`cleanupConnection()` 统一拒绝 pending
+  （disconnect → `connection-lost`，dispose → `aborted`），迟到响应忽略。
+- 捕获工具：`src/media/capture.ts` 提供 `captureCanvas`（toBlob）与
+  `CanvasRecorder`（`captureStream` + MediaRecorder，MIME 回退
+  VP9→VP8→WebM→MP4，6 Mbps/30fps 默认，stop 超时/错误/空数据映射为
+  `capture-unavailable`/`timeout`）；`src/media/download.ts` 提供文件名与下载。
+  yuv-canvas WebGL 上下文已启用 `preserveDrawingBuffer`，软件 2D 回退同样可截。
+- 模块系统：`src/react/modules/types.ts` 定义 `RustDeskViewerModule` /
+  `RustDeskViewerRuntime`；viewer 按 id 增量 reconcile（新增/移除只影响对应 id，
+  内联数组不会重复 setup），setup/dispose 的异常只上报；`Toolbar`/`Overlay`
+  插槽由 `ModuleErrorBoundary` 隔离。runtime.subscribe 会立即回调当前状态，并在
+  session/status/peerInfo 变化时通知；SSR 不执行 setup，首屏只渲染禁用占位。
+- 内置模块：`createScreenshotModule` 默认 `auto`（协议优先，失败且仍 connected +
+  hasFrame 时回退 canvas；可强制 canvas/protocol）；`createRecordingModule` 支持
+  `start/stop/isRecording/subscribe`，断开自动停止。两者 `controls` 默认 false，
+  只注册 API；`controls:true` 才提供内置按钮/ REC 徽标。外部 `capture()/stop()`
+  无下载/回调副作用；内置 UI 与断开路径按 `onCapture`/`onComplete` → 下载交付。
+- 构建：`vite.config.ts` 增加 `capture` 与 `react/modules/*` 入口，
+  `package.json` 增加对应 `exports`；主入口体积不含 MediaRecorder/capture 代码。
+- 测试：`tests/protocol.test.ts` 覆盖 29/30 编解码与 v1 兼容；`tests/session.test.ts`
+  覆盖成功/超时/旧版本/并发/断开；`tests/capture.test.ts` 与
+  `tests/canvas-recorder.test.ts` 覆盖截图/录制工具；`tests/modules-*` 覆盖
+  fallback、controls、交付与断开自动停止；viewer/SSR/public-export 测试覆盖
+  注册表、SSR 占位与子路径边界。`tests/e2e/canvas.spec.ts` 在真实 WebGL 画布上
+  验证 PNG 截图像素与 MediaRecorder 产出的非空视频 Blob。
 
 ## 相关仓库
 

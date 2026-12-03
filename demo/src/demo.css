@@ -76,7 +76,8 @@ body {
   cursor: pointer;
 }
 
-.demo-radio input[type='radio'] {
+.demo-radio input[type='radio'],
+.demo-radio input[type='checkbox'] {
   flex: 0 0 auto;
   width: auto;
   margin: 0;

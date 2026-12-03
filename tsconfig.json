@@ -7,7 +7,11 @@
     "jsx": "react-jsx",
     "paths": {
       "rustdesk-web-react": ["./src/index.ts"],
-      "rustdesk-web-react/core": ["./src/core.ts"]
+      "rustdesk-web-react/core": ["./src/core.ts"],
+      "rustdesk-web-react/capture": ["./src/capture.ts"],
+      "rustdesk-web-react/modules": ["./src/react/modules/index.ts"],
+      "rustdesk-web-react/modules/screenshot": ["./src/react/modules/screenshot.tsx"],
+      "rustdesk-web-react/modules/recording": ["./src/react/modules/recording.tsx"]
     },
     "strict": true,
     "noUncheckedIndexedAccess": true,

@@ -8,7 +8,7 @@
 
 | 项目 | 验收下限/预算 | 实测 | 说明 |
 | --- | --- | --- | --- |
-| 初始 JS gzip（不含 React） | < 250 KiB | **70.4 KiB（28%）** | Vite/Rollup 打包 `src/index.ts`，React + 动态-only 依赖 external，静态 import 图计入 |
+| 初始 JS gzip（不含 React） | < 250 KiB | **75.2 KiB（30%）** | Vite/Rollup 打包 `src/index.ts`，React + 动态-only 依赖 external；截图/录屏的 `capture`/`modules/*` 子路径不计入初始图 |
 | 运行时资源（ogv.js + 两套 VP9 WASM + 许可） | < 1.5 MiB | **661,894 B ≈ 646.4 KiB（42%）** | `assets/ogv/` 9 个文件；`npm run check-size` |
 | 首帧（页面导航 → 720p VP9 解码并绘制） | < 2000 ms | **129 ms** | 本地 Vite dev + 合成 testsrc2 keyframe；并行跑全量时约 160–210 ms |
 | 解码器初始化 | < 1000 ms | **17 ms** | 同一次运行；资源本地缓存/本地服务；并行时约 27–44 ms |
@@ -61,5 +61,5 @@ npx playwright test tests/e2e/perf.spec.ts
   worker-target 测量。
 - 本页使用本地 dev server（未压缩模块），首帧包含 dev 模块加载开销；生产构建
   通常更快，但未单独构建 perf 页面测量。
-- 初始 JS 与资源是两个独立预算（规格分别给出）；当前总和约 717 KiB，但脚本
+- 初始 JS 与资源是两个独立预算（规格分别给出）；当前总和约 722 KiB，但脚本
   没有断言 1.5 MiB 的聚合值，因为“总资源”按规格指 VP9 静态资源。

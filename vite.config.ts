@@ -29,6 +29,10 @@ export default defineConfig({
       entry: {
         index: here('./src/index.ts'),
         core: here('./src/core.ts'),
+        capture: here('./src/capture.ts'),
+        'react/modules/index': here('./src/react/modules/index.ts'),
+        'react/modules/screenshot': here('./src/react/modules/screenshot.tsx'),
+        'react/modules/recording': here('./src/react/modules/recording.tsx'),
       },
       formats: ['es'],
     },

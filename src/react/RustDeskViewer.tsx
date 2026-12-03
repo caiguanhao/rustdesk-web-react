@@ -27,6 +27,7 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -41,6 +42,7 @@ import { ImeInput } from '../input/ime.js';
 import { KeyboardInput } from '../input/keyboard.js';
 import { MouseInput } from '../input/mouse.js';
 import { TouchInput, type LocalZoomState } from '../input/touch.js';
+import { downloadBlob } from '../media/download.js';
 import { VideoRenderer } from '../media/renderer.js';
 import { RustDeskError } from '../session/errors.js';
 import type {
@@ -55,6 +57,12 @@ import {
   type RustDeskStatusEvent,
   type SessionStats,
 } from '../session/state.js';
+import { ModuleErrorBoundary } from './modules/ModuleErrorBoundary.js';
+import type {
+  RustDeskViewerModule,
+  RustDeskViewerRuntime,
+  RustDeskViewerRuntimeState,
+} from './modules/types.js';
 import { useRustDeskSession } from './useRustDeskSession.js';
 
 /** UI strings the host may override; all have English defaults. */
@@ -128,6 +136,12 @@ export interface RustDeskViewerProps extends RustDeskSessionConfig {
   autoConnect?: boolean;
   /** Render the built-in toolbar. Defaults to true. */
   showToolbar?: boolean;
+  /**
+   * Opt-in extension modules (e.g. the screenshot/recording subpath
+   * factories). Defaults to none. Use a stable array/descriptor; changing
+   * options requires a new viewer key or module id.
+   */
+  modules?: readonly RustDeskViewerModule<any>[];
   /** Override any subset of the built-in strings. */
   labels?: Partial<RustDeskViewerLabels>;
   onStatusChange?: (event: RustDeskStatusEvent) => void;
@@ -162,6 +176,8 @@ export interface RustDeskViewerRef {
   setFullscreen(enabled: boolean): Promise<void>;
   /** Focus the hidden input so a mobile soft keyboard opens. */
   focusKeyboard(): void;
+  /** Imperative API returned by the module with this id, if registered. */
+  getModuleApi<T = unknown>(id: string): T | undefined;
 }
 
 const SHELL_STYLE: CSSProperties = {
@@ -305,6 +321,28 @@ const NOTICE_BUTTON_STYLE: CSSProperties = {
   flex: '0 0 auto',
 };
 
+const EMPTY_MODULES: readonly RustDeskViewerModule<any>[] = [];
+
+interface ModuleEntry {
+  module: RustDeskViewerModule<any>;
+  api?: unknown;
+  dispose?: () => void;
+}
+
+/** First descriptor wins for duplicate ids. */
+function uniqueModules(
+  modules: readonly RustDeskViewerModule<any>[],
+): RustDeskViewerModule<any>[] {
+  const seen = new Set<string>();
+  const result: RustDeskViewerModule<any>[] = [];
+  for (const module of modules) {
+    if (seen.has(module.id)) continue;
+    seen.add(module.id);
+    result.push(module);
+  }
+  return result;
+}
+
 const VISUALLY_HIDDEN_STYLE: CSSProperties = {
   position: 'absolute',
   width: 1,
@@ -357,6 +395,23 @@ export const RustDeskViewer = forwardRef<RustDeskViewerRef, RustDeskViewerProps>
     const passwordId = useId();
     const pasteId = useId();
 
+    const modules = props.modules ?? EMPTY_MODULES;
+    const modulesKey = uniqueModules(modules)
+      .map((module) => module.id)
+      .sort()
+      .join('\u0000');
+    const [, setModuleVersion] = useState(0);
+    const moduleRegistryRef = useRef<Map<string, ModuleEntry>>(new Map());
+    const runtimeStateRef = useRef<RustDeskViewerRuntimeState>({
+      session: null,
+      status: 'idle',
+      statusEvent: { status: 'idle' },
+      peerInfo: undefined,
+    });
+    const runtimeListenersRef = useRef(
+      new Set<(state: RustDeskViewerRuntimeState) => void>(),
+    );
+
     const {
       session,
       status,
@@ -390,6 +445,39 @@ export const RustDeskViewer = forwardRef<RustDeskViewerRef, RustDeskViewerProps>
       onPeerInfo: (info) => propsRef.current.onPeerInfo?.(info),
       onSecurityDowngraded: (value) => setNotice(value.message),
     });
+
+    runtimeStateRef.current = { session, status, statusEvent, peerInfo };
+    const runtime = useMemo<RustDeskViewerRuntime>(
+      () => ({
+        getSession: () => runtimeStateRef.current.session,
+        getStatus: () => runtimeStateRef.current.status,
+        getStatusEvent: () => runtimeStateRef.current.statusEvent,
+        getPeerInfo: () => runtimeStateRef.current.peerInfo,
+        getCanvas: () => canvasRef.current,
+        hasFrame: () => rendererRef.current?.hasFrame ?? false,
+        getTargetId: () => String(propsRef.current.id ?? ''),
+        notify: (message) => setNotice(message),
+        reportError: (error) => {
+          const value =
+            error instanceof RustDeskError
+              ? error
+              : new RustDeskError('module-error', 'Module operation failed', {
+                  cause: error,
+                });
+          propsRef.current.onError?.(value);
+          setNotice(value.message);
+        },
+        download: (blob, fileName) => downloadBlob(blob, fileName),
+        subscribe: (listener) => {
+          runtimeListenersRef.current.add(listener);
+          listener(runtimeStateRef.current);
+          return () => {
+            runtimeListenersRef.current.delete(listener);
+          };
+        },
+      }),
+      [],
+    );
 
     // Auto-dismiss informational notices; a manual copy prompt stays until
     // the user copies/dismisses or a new clipboard event replaces it.
@@ -444,6 +532,70 @@ export const RustDeskViewer = forwardRef<RustDeskViewerRef, RustDeskViewerProps>
         renderer.dispose();
       };
     }, []);
+
+    // Extension modules are registered by id: adding/removing a module does
+    // not restart unrelated modules (notably an active recording), and inline
+    // module arrays cannot retrigger setup forever.
+    useEffect(() => {
+      const registry = moduleRegistryRef.current;
+      const desired = uniqueModules(modules);
+      const desiredIds = new Set(desired.map((module) => module.id));
+      let changed = false;
+      for (const [id, entry] of registry) {
+        if (desiredIds.has(id)) continue;
+        registry.delete(id);
+        changed = true;
+        try {
+          entry.dispose?.();
+        } catch (error) {
+          runtime.reportError(error);
+        }
+      }
+      for (const module of desired) {
+        if (registry.has(module.id)) continue;
+        const entry: ModuleEntry = { module };
+        registry.set(module.id, entry);
+        changed = true;
+        try {
+          const result = module.setup?.(runtime);
+          entry.api = result?.api;
+          entry.dispose = result?.dispose;
+        } catch (error) {
+          runtime.reportError(error);
+        }
+      }
+      if (changed) setModuleVersion((value) => value + 1);
+    }, [modulesKey, runtime]);
+
+    // Keep module subscribers (e.g. recording auto-stop) in sync with state.
+    useEffect(() => {
+      const state = runtimeStateRef.current;
+      for (const listener of [...runtimeListenersRef.current]) {
+        try {
+          listener(state);
+        } catch {
+          // Module listeners must not break the viewer.
+        }
+      }
+    }, [session, status, statusEvent, peerInfo]);
+
+    // Dispose on real unmount. The reconcile effect deliberately has no
+    // cleanup so unrelated id-list changes keep existing module instances.
+    useEffect(
+      () => () => {
+        const registry = moduleRegistryRef.current;
+        for (const entry of registry.values()) {
+          try {
+            entry.dispose?.();
+          } catch (error) {
+            runtime.reportError(error);
+          }
+        }
+        registry.clear();
+        runtimeListenersRef.current.clear();
+      },
+      [runtime],
+    );
 
     // The session decodes only while it has a sink. Effects run in declaration
     // order, so the renderer above exists by the time this runs after the
@@ -719,6 +871,9 @@ export const RustDeskViewer = forwardRef<RustDeskViewerRef, RustDeskViewerProps>
         sendCtrlAltDel,
         setFullscreen: setFullscreenEnabled,
         focusKeyboard,
+        getModuleApi<T = unknown>(id: string): T | undefined {
+          return moduleRegistryRef.current.get(id)?.api as T | undefined;
+        },
       }),
       [
         connect,
@@ -853,6 +1008,12 @@ export const RustDeskViewer = forwardRef<RustDeskViewerRef, RustDeskViewerProps>
       );
     }
 
+    // Prefer the descriptor captured at setup time so a same-id replacement
+    // cannot pair a new component with the old module API.
+    const renderModules = uniqueModules(modules).map(
+      (module) => moduleRegistryRef.current.get(module.id)?.module ?? module,
+    );
+
     return (
       <div
         ref={rootRef}
@@ -923,6 +1084,30 @@ export const RustDeskViewer = forwardRef<RustDeskViewerRef, RustDeskViewerProps>
             >
               {labels.clipboard}
             </button>
+            {renderModules.map((module) => {
+              const ModuleToolbar = module.Toolbar;
+              if (!ModuleToolbar) return null;
+              return (
+                <ModuleErrorBoundary
+                  key={module.id}
+                  moduleId={module.id}
+                  runtime={runtime}
+                >
+                  <span
+                    style={{ display: 'contents' }}
+                    data-rustdesk-module-toolbar={module.id}
+                  >
+                    <ModuleToolbar
+                      api={moduleRegistryRef.current.get(module.id)?.api}
+                      runtime={runtime}
+                      session={session}
+                      status={status}
+                      peerInfo={peerInfo}
+                    />
+                  </span>
+                </ModuleErrorBoundary>
+              );
+            })}
             <button
               type="button"
               style={TOOLBAR_BUTTON_STYLE}
@@ -973,6 +1158,30 @@ export const RustDeskViewer = forwardRef<RustDeskViewerRef, RustDeskViewerProps>
             ) : null}
           </div>
         ) : null}
+        {renderModules.map((module) => {
+          const ModuleOverlay = module.Overlay;
+          if (!ModuleOverlay) return null;
+          return (
+            <ModuleErrorBoundary
+              key={module.id}
+              moduleId={module.id}
+              runtime={runtime}
+            >
+              <span
+                style={{ display: 'contents' }}
+                data-rustdesk-module-overlay={module.id}
+              >
+                <ModuleOverlay
+                  api={moduleRegistryRef.current.get(module.id)?.api}
+                  runtime={runtime}
+                  session={session}
+                  status={status}
+                  peerInfo={peerInfo}
+                />
+              </span>
+            </ModuleErrorBoundary>
+          );
+        })}
       </div>
     );
   },

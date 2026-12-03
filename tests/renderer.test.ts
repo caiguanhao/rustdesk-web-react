@@ -475,4 +475,13 @@ describe('VideoRenderer', () => {
     expect(released).toBe(1);
     expect(() => harness.renderer.dispose()).not.toThrow();
   });
+
+  it('reports hasFrame before the first draw and after dispose', () => {
+    const harness = mount();
+    expect(harness.renderer.hasFrame).toBe(false);
+    draw(harness);
+    expect(harness.renderer.hasFrame).toBe(true);
+    harness.renderer.dispose();
+    expect(harness.renderer.hasFrame).toBe(false);
+  });
 });

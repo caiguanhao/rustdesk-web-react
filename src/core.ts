@@ -33,6 +33,7 @@ export type {
 } from './session/state.js';
 
 export { RustDeskSession } from './session/RustDeskSession.js';
+export type { TakeScreenshotOptions } from './session/screenshot.js';
 export type {
   RustDeskSessionDeps,
   RustDeskSessionEvents,

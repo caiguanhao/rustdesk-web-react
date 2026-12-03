@@ -8,8 +8,12 @@
 
 | 入口 | 内容 | React |
 | --- | --- | --- |
-| `rustdesk-web-react` | `RustDeskViewer`、`useRustDeskSession`，并重导出 `./core` 的全部公开 API | 需要 |
+| `rustdesk-web-react` | `RustDeskViewer`、`useRustDeskSession`，并重导出 `./core` 的全部公开 API；**不含**截图/录制实现 | 需要 |
 | `rustdesk-web-react/core` | `RustDeskSession`、配置/状态/错误/类型、资源 URL 工具；不含任何 React 代码 | 不需要 |
+| `rustdesk-web-react/capture` | React-free 的 `captureCanvas`、`CanvasRecorder`、文件名/下载工具 | 不需要 |
+| `rustdesk-web-react/modules/screenshot` | 截图模块工厂（协议优先 + canvas 回退） | 需要 |
+| `rustdesk-web-react/modules/recording` | 录屏模块工厂（MediaRecorder，仅视频） | 需要 |
+| `rustdesk-web-react/modules` | 便利桶：同时导出两个模块；import 会加载两者 | 需要 |
 
 - React 18/19 是 peerDependency，库不打包 React。
 - 仅 ESM（`import`）；相对源码导入使用 `.js` 后缀的声明由构建产物提供。
@@ -96,10 +100,11 @@ import {
 | `style` | `CSSProperties?` | 无 | 合并到根节点；默认 `width:100%`、`aspect-ratio:16/9`、黑底。 |
 | `autoConnect` | `boolean?` | `true` | 挂载/创建 session 时自动连接；创建后修改不会重连。 |
 | `showToolbar` | `boolean?` | `true` | 是否显示内置工具栏。 |
+| `modules` | `readonly RustDeskViewerModule<any>[]?` | `[]` | 按需注册的扩展模块。截图/录屏模块默认 `controls:false`，只注册 API 不加按钮。描述符应稳定（模块作用域或 `useMemo`）。 |
 | `labels` | `Partial<RustDeskViewerLabels>?` | 英文默认 | 覆盖任意 UI 字符串。 |
 | `onStatusChange` | `(event: RustDeskStatusEvent) => void` | 无 | 每次状态变化。 |
 | `onPasswordRequired` | `(prompt: PasswordPrompt) => RustDeskPasswordCredential \| undefined \| Promise<RustDeskPasswordCredential \| undefined>` | 无 | 返回 string（明文）或 `{ hash, salt? }`（h1）自动登录；返回 `undefined`/抛错/拒绝则显示内置表单。密码被拒会带 `retry:true` 再次调用。 |
-| `onError` | `(error: RustDeskError) => void` | 无 | 所有 session `error` 事件，包括非致命错误（`no-permission` 等）。 |
+| `onError` | `(error: RustDeskError) => void` | 无 | 所有 session `error` 事件与模块错误，包括非致命的 `no-permission`、`capture-unavailable`、`module-error` 等。 |
 | `onClipboard` | `(text: string) => void` | 无 | 已解压的远端文本；自动复制失败也会调用。手动复制按钮由 viewer 显示。 |
 | `onPeerInfo` | `(info: PeerInfo) => void` | 无 | 首次 `peer_info` 及后续显示列表/当前显示更新。 |
 | `onStats` | `(stats: SessionStats) => void` | 无 | 仅为 API 兼容保留；当前**不会调用**（fps/decode 统计尚未实现）。 |
@@ -128,6 +133,7 @@ interface RustDeskViewerRef {
   sendCtrlAltDel(): void;
   setFullscreen(enabled: boolean): Promise<void>;
   focusKeyboard(): void;
+  getModuleApi<T = unknown>(id: string): T | undefined;
 }
 ```
 
@@ -139,6 +145,8 @@ interface RustDeskViewerRef {
 - `sendCtrlAltDel()`：仅在已连接、非只读、`PeerInfo.sasEnabled` 且键盘权限允许时发送，否则 no-op。
 - `setFullscreen(enabled)`：调用 renderer 的全屏 API；无 renderer 时 resolve。返回值不表示浏览器是否接受请求（`requestFullscreen` 的 false 被吞掉）。
 - `focusKeyboard()`：移动端用户手势中调用，聚焦隐藏 IME textarea 打开软键盘；未连接/只读/无 IME 权限时 no-op。
+- `getModuleApi(id)`：返回 `modules` 中对应模块 `setup()` 返回的 API；无模块/尚未
+  完成 setup 时为 `undefined`。建议在点击/事件处理器中调用，不要在 render 中读取。
 
 ### 内置行为
 
@@ -163,7 +171,189 @@ interface RustDeskViewerRef {
 `awaitingApproval`/`connected`/`disconnected`/`readOnly`。
 
 `connected` 用于读屏 live region；`clipboard` 是工具栏按钮文本，`paste` 是它的
-title；`copy` 是手动复制按钮。
+title；`copy` 是手动复制按钮。内置截图/录屏模块的按钮/徽标文案由模块自己的
+`labels` 选项覆盖（见“模块扩展”）。
+
+## 模块扩展（`modules`）
+
+主入口不包含截图/录制实现；`modules` 默认 `[]`。按子路径 import 才会把对应模块
+打包进宿主 bundle。
+
+### 契约
+
+```ts
+interface RustDeskViewerModule<TApi = unknown> {
+  readonly id: string;              // 唯一；重复 id 首次生效
+  setup?(runtime: RustDeskViewerRuntime):
+    | { api?: TApi; dispose?(): void }
+    | void;
+  Toolbar?: ComponentType<RustDeskViewerModuleProps<TApi>>;
+  Overlay?: ComponentType<RustDeskViewerModuleProps<TApi>>;
+}
+```
+
+- `setup(runtime)` 每个 viewer 实例执行一次；返回的 `api` 通过
+  `ref.current.getModuleApi(id)` 读取，`dispose` 在模块移除/卸载时调用。
+- `Toolbar` 渲染在内置按钮之后、Disconnect 之前；`Overlay` 渲染在 viewer 根节点
+  内，`showToolbar={false}` 时仍会渲染。
+- `runtime`：`getSession()`、`getStatus()`、`getStatusEvent()`、`getPeerInfo()`、
+  `getCanvas()`、`hasFrame()`、`getTargetId()`、`notify(message)`、
+  `reportError(error)`、`download(blob, fileName)`、`subscribe(listener)`。
+  `subscribe` 会立即回调当前状态，之后在 session/status/peerInfo 变化时回调。
+- 模块 setup/渲染/API 抛错会进入 `onError`（`module-error`）并显示 notice，不会
+  拖垮远程会话；渲染异常另有 error boundary 隔离。
+- 模块描述符需稳定（模块作用域或 `useMemo`）；同 id 的新描述符不会重新 setup，
+  改选项时更换 viewer `key` 或模块 id。
+
+结果类型：
+
+```ts
+type CaptureSource = 'protocol' | 'canvas' | 'recording';
+interface CaptureInfo {
+  fileName: string;
+  mimeType: string;
+  source: CaptureSource;
+  targetId: string;
+  capturedAt: number; // epoch ms
+}
+interface CaptureResult extends CaptureInfo { blob: Blob }
+interface RecordingResult extends CaptureResult {
+  startedAt: number;
+  durationMs: number;
+}
+```
+
+### 截图模块
+
+```ts
+import {
+  createScreenshotModule,
+  SCREENSHOT_MODULE_ID,
+  type ScreenshotModuleApi,
+} from 'rustdesk-web-react/modules/screenshot';
+
+interface ScreenshotModuleOptions {
+  controls?: boolean;        // 默认 false：只注册 API，不加按钮
+  mode?: 'auto' | 'canvas' | 'protocol'; // 默认 auto
+  protocolTimeoutMs?: number; // 默认 5000
+  format?: 'png' | 'jpeg' | 'webp'; // canvas 回退格式，默认 png
+  quality?: number;          // canvas 有损格式 0..1
+  display?: number;          // protocol 用，默认当前 display
+  labels?: { button?: string };
+  onCapture?: (result: CaptureResult) => void | Promise<void>;
+}
+
+interface ScreenshotModuleApi {
+  capture(): Promise<Blob>;
+  captureWithInfo(): Promise<CaptureResult>;
+}
+```
+
+- `auto`：对端版本 ≥ 1.4.0 时先发 `ScreenshotRequest` 取无损 PNG；不支持/超时/
+  `peer-error` 时回退本地 canvas（仍需 connected + 至少绘制过一帧）。`canvas` /
+  `protocol` 强制单一路径。
+- `capture()` 只返回 Blob，不下载、不触发 `onCapture`；`controls:true` 的内置按钮
+  才会按 `onCapture` → 下载的顺序交付。
+- 本地 canvas 截图是最近解码帧，不含工具栏/letterbox；协议截图是对端原分辨率 PNG。
+
+### 录制模块
+
+```ts
+import {
+  createRecordingModule,
+  RECORDING_MODULE_ID,
+  type RecordingModuleApi,
+} from 'rustdesk-web-react/modules/recording';
+
+interface RecordingModuleOptions {
+  controls?: boolean;        // 默认 false：只注册 API，不加按钮/REC 徽标
+  mimeType?: string;
+  videoBitsPerSecond?: number; // 默认 6 Mbps
+  frameRate?: number;          // captureStream fps，默认 30
+  timesliceMs?: number;        // 默认 1000
+  stopTimeoutMs?: number;      // 默认 5000
+  labels?: { start?: string; stop?: string; badge?: string };
+  onComplete?: (result: RecordingResult) => void | Promise<void>;
+}
+
+interface RecordingModuleApi {
+  start(): void;
+  stop(): Promise<Blob | null>; // 只停止并返回 Blob；不下载、不触发 onComplete
+  isRecording(): boolean;
+  getSnapshot(): RecordingSnapshot;
+  subscribe(listener: (snapshot: RecordingSnapshot) => void): () => void;
+}
+```
+
+- 仅视频、无音频；MIME 依次尝试 WebM VP9/VP8/WebM、MP4（Safari），均不支持时交给
+  浏览器默认。
+- `start()` 要求 connected + `hasFrame()`。外部 `stop()` 由宿主处理 Blob；
+  `controls:true` 的内置按钮停止、或断开自动停止时按 `onComplete` → 下载交付
+  （headless 且无 `onComplete` 时断开内容会丢弃）。
+- 录制数据在内存累积；远端分辨率变化/标签页隐藏可能中断文件。
+- 卸载 viewer 会丢弃未完成录制；宿主应在卸载前 `stop()`。
+
+### 外部按钮示例（默认 headless）
+
+```tsx
+const recordingModule = useMemo(
+  () => createRecordingModule({
+    onComplete: (result) => uploadRecording(result.blob),
+  }),
+  [],
+);
+const getRecording = () =>
+  viewerRef.current?.getModuleApi<RecordingModuleApi>(RECORDING_MODULE_ID);
+
+<RustDeskViewer
+  ref={viewerRef}
+  server="rd.example.com"
+  id="123456789"
+  modules={[recordingModule]}   // 只注册 API，不加按钮
+/>
+<button disabled={status !== 'connected'} onClick={() => getRecording()?.start()}>
+  Start recording
+</button>
+<button
+  onClick={async () => {
+    const blob = await getRecording()?.stop();
+    if (blob) await uploadRecording(blob);
+  }}
+>
+  Stop and upload
+</button>
+```
+
+### 内置按钮示例
+
+```tsx
+import { createScreenshotModule } from 'rustdesk-web-react/modules/screenshot';
+import { createRecordingModule } from 'rustdesk-web-react/modules/recording';
+
+<RustDeskViewer
+  server="rd.example.com"
+  id="123456789"
+  modules={[
+    createScreenshotModule({ controls: true, mode: 'auto' }),
+    createRecordingModule({
+      controls: true,
+      onComplete: (result) => uploadRecording(result.blob),
+    }),
+  ]}
+/>
+```
+
+### 按需/懒加载
+
+```tsx
+const { createRecordingModule } = await import(
+  'rustdesk-web-react/modules/recording'
+);
+setModules([createRecordingModule({ controls: true })]);
+```
+
+`rustdesk-web-react/modules` 桶会同时加载两个模块；只用一个时请直接 import 具体
+子路径。低层捕获工具（无需 viewer）从 `rustdesk-web-react/capture` 导入。
 
 ## `useRustDeskSession(config, options?)`
 
@@ -230,6 +420,7 @@ await session.dispose();
 | `permissions` | `SessionPermissions` 实例（policy/readOnly/disableClipboard）。 |
 | `currentDisplay` | 当前显示下标。 |
 | `latencyMs` | 最近一次 TestDelay RTT（ms），初始 0。 |
+| `screenshotSupported` | 当前对端版本是否支持协议截图（≥ 1.4.0）；未连接/无版本为 false。 |
 
 ### 方法
 
@@ -249,6 +440,7 @@ await session.dispose();
 | `sendLocalClipboard()` | 读取浏览器剪贴板并发送；需用户手势；未连接返回 false。 |
 | `copyRemoteText()` | 复制最近一次远端文本；不检查连接状态，直到 dispose/reset。 |
 | `switchDisplay(index)` | 校验 `peerInfo.displays` 后切换当前显示并通知 pipeline；多显示器 UI 不在 MVP。 |
+| `takeScreenshot({ display?, timeoutMs? })` | 协议截图：发送 `ScreenshotRequest` 并 resolve 对端返回的 PNG `Blob`。需要 connected 且对端 ≥ 1.4.0；默认当前 display、5s 超时。失败码：`invalid-state`/`invalid-config`/`unsupported-version`/`timeout`/`peer-error`；断开/dispose 会拒绝所有 pending。 |
 
 ### 事件
 
@@ -384,12 +576,12 @@ interface PermissionEvent {
 | 状态 | `invalid-state` | 在错误状态调用 connect/login（如 active 状态再次 connect、无 flow 时 login）。 |
 | 取消 | `aborted` | AbortSignal/dispose 取消。 |
 | 网络 | `server-unreachable` | hbbs 或 hbbr 的 WebSocket 无法打开（含 TLS/握手前的 HTTP 失败）。 |
-| | `timeout` | WebSocket 打开 12s 超时，或登录后 30s 无消息等通用读超时；登录/安全握手分别映射为 `login-timeout`/`handshake-timeout`。 |
+| | `timeout` | WebSocket 打开 12s 超时、登录后 30s 无消息，或截图/MediaRecorder stop 超时；登录/安全握手分别映射为 `login-timeout`/`handshake-timeout`。 |
 | | `connection-lost` | 已断开的连接上发送/Proxy 关闭。 |
 | rendezvous | `rendezvous-refused` | PunchHoleResponse 拒绝。 |
 | | `id-not-found` | 对端 ID 不存在。 |
 | | `peer-offline` | 对端离线。 |
-| | `unsupported-version` | RelayResponse 缺少版本（服务端/协议版本不受支持）。 |
+| | `unsupported-version` | RelayResponse 缺少版本，或对端低于截图所需的 RustDesk 1.4.0。 |
 | | `message-too-large` | WebSocket close 1009 / 剪贴板超 4 MiB。 |
 | 安全 | `server-key-missing` | 无 serverKey、`serverKeyProvider` 抛错/返回非字符串，或 hbbs 无签名私钥。 |
 | | `server-key-invalid` | 静态 serverKey 或 `serverKeyVerifier` 无法解析/验签/提取 32 字节 key。 |
@@ -407,6 +599,8 @@ interface PermissionEvent {
 | 媒体 | `unsupported-codec` | 非 VP9 帧；需重连协商 VP9。 |
 | | `asset-load-failed` | ogv/wasm 资源加载或初始化失败。 |
 | | `clipboard-unavailable` | 浏览器剪贴板不可用/被拒。 |
+| | `capture-unavailable` | canvas/MediaRecorder/下载不可用，或录制没有产生数据。 |
+| | `module-error` | 扩展模块 setup/渲染/未知异常（非致命，经 `onError` + notice 上报）。 |
 | 协议 | `peer-closed` | 对端 `close_reason`。 |
 | | `protocol-error` | 协议消息/状态不合预期。 |
 | | `peer-error` | 对端返回其他错误文本。 |
@@ -431,6 +625,18 @@ interface PermissionEvent {
   签名只提供完整性。需要浏览器完全接触不到 key 时，必须使用服务端网关。
 - provider 没有独立超时参数；`connect()` 的 AbortSignal/disconnect 会取消等待，
   provider 自身仍应设置超时。
+- 截图/录屏模块默认 `controls:false`，只注册 API；需要内置按钮时显式
+  `controls:true`。模块描述符需稳定，同 id 替换不会重新 setup。
+- 录屏仅视频；依赖 `MediaRecorder`/`canvas.captureStream`，旧版 Safari 可能不支持。
+  数据在内存累积，超长录制占用较大内存；远端分辨率变化、标签页隐藏可能使文件
+  异常或中断。
+- `canvas` 截图是最近解码帧；标签页隐藏/流暂停时可能不是最新画面。协议截图需要
+  对端 ≥ 1.4.0，返回整屏 PNG，不含本地工具栏/letterbox。
+- viewer 卸载时未停止的录制会被丢弃；宿主应在卸载前 `stop()`。异步触发的
+  `<a download>` 可能被浏览器拦截；需要可靠交付时使用 `onCapture`/`onComplete`。
+- 主入口仍包含协议截图字段与 `RustDeskSession.takeScreenshot`（Message 编解码
+  所需）；截图/录制的 UI、MediaRecorder、`captureCanvas`/`CanvasRecorder` 均在
+  子路径。
 - 真机 iOS/Android 的触摸/软键盘/剪贴板仍需真机验收；自动化测试通过不等于真机
   通过。
 - 复用的 RustDesk 协议/键盘表是 AGPL-3.0（only）；本项目原创代码为

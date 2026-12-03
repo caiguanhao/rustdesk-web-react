@@ -36,6 +36,7 @@ import {
   type KeyEvent,
   type Message,
   type MouseEvent,
+  type ScreenshotResponse,
   type SwitchDisplay,
   type TestDelay,
 } from '../protocol/message.js';
@@ -53,6 +54,12 @@ import {
   type RemoteClipboardEvent,
 } from '../input/clipboard.js';
 import { RustDeskError, isAbortError } from './errors.js';
+import {
+  DEFAULT_SCREENSHOT_TIMEOUT_MS,
+  MIN_SCREENSHOT_PEER_VERSION,
+  isScreenshotSupportedVersion,
+  type TakeScreenshotOptions,
+} from './screenshot.js';
 import type {
   RustDeskPasswordCredential,
   RustDeskSessionConfig,
@@ -116,6 +123,12 @@ export interface SessionInputTargets {
 
 type Listener<T> = (payload: T) => void;
 
+interface PendingScreenshot {
+  resolve: (blob: Blob) => void;
+  reject: (error: RustDeskError) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 const DEFAULT_LOOP_TIMEOUT_MS = 30_000;
 
 function abortError(): RustDeskError {
@@ -157,6 +170,8 @@ export class RustDeskSession {
   private videoInit?: Promise<void>;
   private latencyValue = 0;
   private inputTargets?: SessionInputTargets;
+  private readonly screenshotRequests = new Map<string, PendingScreenshot>();
+  private screenshotSeq = 0;
   private readonly onVisibilityChange = (): void => {
     if (typeof document === 'undefined') return;
     this.pipeline?.handleVisibilityChange(
@@ -216,6 +231,13 @@ export class RustDeskSession {
 
   get latencyMs(): number {
     return this.latencyValue;
+  }
+
+  /** True when the connected peer advertises screenshot protocol support. */
+  get screenshotSupported(): boolean {
+    return (
+      this.connected && isScreenshotSupportedVersion(this.peerInfoValue?.version)
+    );
   }
 
   /** Subscribe to a typed event; the returned function removes the listener. */
@@ -420,6 +442,63 @@ export class RustDeskSession {
   }
 
   /**
+   * Ask the peer for a PNG screenshot of one display. Requires a connected
+   * peer running RustDesk 1.4.0 or newer; resolves with the PNG bytes.
+   */
+  takeScreenshot(options: TakeScreenshotOptions = {}): Promise<Blob> {
+    if (this.disposed) {
+      return Promise.reject(new RustDeskError('aborted', 'Session was disposed'));
+    }
+    const peer = this.peerInfoValue;
+    if (!this.connected || !peer) {
+      return Promise.reject(
+        new RustDeskError(
+          'invalid-state',
+          'Take a screenshot after the session connects',
+        ),
+      );
+    }
+    if (!isScreenshotSupportedVersion(peer.version)) {
+      return Promise.reject(
+        new RustDeskError(
+          'unsupported-version',
+          `Screenshots require the peer to run RustDesk ${MIN_SCREENSHOT_PEER_VERSION} or newer`,
+        ),
+      );
+    }
+    const display = options.display ?? peer.currentDisplay;
+    if (!isDisplayIndex(display) || display >= peer.displays.length) {
+      return Promise.reject(
+        new RustDeskError('invalid-config', `Invalid display index ${display}`),
+      );
+    }
+
+    const timeoutMs = options.timeoutMs ?? DEFAULT_SCREENSHOT_TIMEOUT_MS;
+    const sid = `${this.runId.toString(36)}-${this.now().toString(36)}-${(
+      ++this.screenshotSeq
+    ).toString(36)}`;
+    return new Promise<Blob>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.screenshotRequests.delete(sid);
+        reject(
+          new RustDeskError(
+            'timeout',
+            `The peer did not return a screenshot within ${timeoutMs} ms`,
+          ),
+        );
+      }, timeoutMs);
+      this.screenshotRequests.set(sid, { resolve, reject, timer });
+      try {
+        this.sendMessage({ screenshot_request: { display, sid } });
+      } catch (error) {
+        this.screenshotRequests.delete(sid);
+        clearTimeout(timer);
+        reject(this.toError(error, 'Failed to request a screenshot'));
+      }
+    });
+  }
+
+  /**
    * Low-level channel used by the input encoders (the session implements
    * `sendMessage`). Throws `connection-lost` before connect.
    */
@@ -577,6 +656,10 @@ export class RustDeskSession {
       void this.clipboard.handleMessage(message);
       return;
     }
+    if (message.screenshot_response) {
+      this.handleScreenshotResponse(message.screenshot_response);
+      return;
+    }
     if (message.misc?.permission_info) {
       this.permissionState.handleMessage(message);
       return;
@@ -599,6 +682,26 @@ export class RustDeskSession {
     if (Number.isFinite(sentAt)) {
       this.latencyValue = Math.max(0, this.now() - sentAt);
     }
+  }
+
+  private handleScreenshotResponse(response: ScreenshotResponse): void {
+    const pending = this.screenshotRequests.get(response.sid);
+    if (!pending) return; // late or duplicate response; the timeout already settled
+    this.screenshotRequests.delete(response.sid);
+    clearTimeout(pending.timer);
+    if (response.msg) {
+      pending.reject(new RustDeskError('peer-error', response.msg));
+      return;
+    }
+    if (response.data.length === 0) {
+      pending.reject(
+        new RustDeskError('peer-error', 'The peer returned an empty screenshot'),
+      );
+      return;
+    }
+    const bytes = new Uint8Array(response.data.length);
+    bytes.set(response.data);
+    pending.resolve(new Blob([bytes], { type: 'image/png' }));
   }
 
   private handlePeerInfo(info: Message['peer_info']): void {
@@ -758,6 +861,14 @@ export class RustDeskSession {
     this.permissionState.resetPeerPermissions();
   }
 
+  private rejectScreenshots(error: RustDeskError): void {
+    for (const [sid, pending] of this.screenshotRequests) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+      this.screenshotRequests.delete(sid);
+    }
+  }
+
   private endDisconnected(detail?: string): void {
     if (!isActiveStatus(this.statusValue)) return;
     this.setStatus({ status: 'disconnected', detail });
@@ -811,6 +922,12 @@ export class RustDeskSession {
   private cleanupConnection(): Promise<void> {
     if (this.cleanupPromise) return this.cleanupPromise;
     this.runId += 1;
+    this.rejectScreenshots(
+      new RustDeskError(
+        this.disposed ? 'aborted' : 'connection-lost',
+        'Session ended before the screenshot completed',
+      ),
+    );
     this.clearHeartbeat();
     const flow = this.flow;
     const connection = this.connection;

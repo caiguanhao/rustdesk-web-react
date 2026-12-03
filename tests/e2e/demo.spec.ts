@@ -13,6 +13,64 @@ import { WebSocketServer } from 'ws';
 const PASSWORD = 'p4-4-demo-password-not-saved';
 const STORAGE_KEY = 'rustdesk-web-react.demo.form.v1';
 
+test('capture module checkboxes control the viewer toolbar', async ({ page }) => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  if (!server.address()) await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const serverField = `127.0.0.1:${port - 2}`;
+
+  try {
+    await page.goto('/');
+    await page.selectOption('#rd-credential-mode', 'password');
+    await page.check('input[name="rd-relay-mode"][value="server"]');
+    await page.fill('#rd-server', serverField);
+    await page.fill('#rd-server-key', 'test-server-key');
+    await page.fill('#rd-id', '123456789');
+    // Defaults are checked; opt out of recording only.
+    await expect(page.locator('#rd-module-screenshot')).toBeChecked();
+    await page.uncheck('#rd-module-recording');
+    await page.click('#rd-connect');
+
+    const viewer = page.locator('[data-rustdesk-viewer]');
+    await expect(viewer).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Screenshot' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Record' })).toHaveCount(0);
+  } finally {
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('external capture mode registers headless modules without toolbar buttons', async ({
+  page,
+}) => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  if (!server.address()) await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const serverField = `127.0.0.1:${port - 2}`;
+
+  try {
+    await page.goto('/');
+    await page.selectOption('#rd-credential-mode', 'password');
+    await page.check('input[name="rd-relay-mode"][value="server"]');
+    await page.check('input[name="rd-capture-ui"][value="external"]');
+    await page.fill('#rd-server', serverField);
+    await page.fill('#rd-server-key', 'test-server-key');
+    await page.fill('#rd-id', '123456789');
+    await page.click('#rd-connect');
+
+    await expect(page.locator('[data-rustdesk-viewer]')).toBeVisible();
+    await expect(page.locator('[data-demo-external-capture]')).toBeVisible();
+    await expect(page.locator('#rd-external-screenshot')).toBeVisible();
+    await expect(page.locator('#rd-external-record')).toBeVisible();
+    await expect(page.locator('[data-rustdesk-capture="screenshot"]')).toHaveCount(0);
+    await expect(page.locator('[data-rustdesk-capture="recording"]')).toHaveCount(0);
+  } finally {
+    for (const client of server.clients) client.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test('demo form connects and never stores the password', async ({ page }) => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   if (!server.address()) await once(server, 'listening');
@@ -46,6 +104,9 @@ test('demo form connects and never stores the password', async ({ page }) => {
 
     const viewer = page.locator('[data-rustdesk-viewer]');
     await expect(viewer).toBeVisible();
+    // The demo opts in to the built-in capture controls.
+    await expect(page.getByRole('button', { name: 'Screenshot' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Record' })).toBeVisible();
     await expect(viewer).toHaveAttribute(
       'data-status',
       /connecting|securing/,

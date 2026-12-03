@@ -14,6 +14,8 @@
 
 - 宿主应用提供 `server`、`serverKey`、`id`、`password`；库本身没有账号体系和设备列表。
 - ✅ 支持：视频 + 鼠标/键盘 + iOS/Android 触控 + 双向文本剪贴板。
+- ✅ 可选模块：协议优先的截图（失败回退画布）与仅视频的屏幕录制；按子路径
+  import 才进入 bundle，不用则不加载。
 - ❌ 不支持：音频、多屏、文件传输。
 
 ## 快速开始
@@ -138,6 +140,35 @@ key 时，只能把连接放到服务端网关。
 Headless（自绘 UI）：从 `rustdesk-web-react/core` 导入 `RustDeskSession`；
 `connect`/`setVideoSink`/`on`/`bindInputs` 的完整签名和事件见
 [docs/API.md](docs/API.md#rustdesksession)。
+
+**截图与录屏模块（按需 opt-in）**
+
+`RustDeskViewer` 默认不加载任何捕获代码；只 import 需要的子路径，另一个模块不会
+进入 bundle：
+
+```tsx
+import { RustDeskViewer } from 'rustdesk-web-react';
+import { createScreenshotModule } from 'rustdesk-web-react/modules/screenshot';
+import { createRecordingModule } from 'rustdesk-web-react/modules/recording';
+
+<RustDeskViewer
+  server="rd.example.com"
+  id="123456789"
+  password="<device password>"
+  modules={[
+    createScreenshotModule({ controls: true, mode: 'auto' }),
+    createRecordingModule({ controls: true }),
+  ]}
+/>
+```
+
+`controls` 默认 `false`：传入模块只注册 imperative API（
+`viewerRef.current?.getModuleApi('recording')`），不会在 viewer 内加按钮。宿主可在
+外部按钮里调用 `start()` / `stop()`，把返回的 Blob 上传后台。内置按钮默认下载，
+设置 `onCapture` / `onComplete` 后改为回调。需要延迟加载时用
+`import('rustdesk-web-react/modules/recording')`；低层的 `canvas.toBlob` /
+MediaRecorder 工具在 `rustdesk-web-react/capture`。完整模块契约与示例见
+[docs/API.md](docs/API.md)。
 
 本地 Demo（仓库 checkout）：`npm run dev` 打开表单；`VITE_RD_*` 模板见
 `demo/.env.example`，说明见 `demo/README.md`。不要提交 `demo/.env.local`。

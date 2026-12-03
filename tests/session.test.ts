@@ -870,3 +870,141 @@ describe('RustDeskSession', () => {
     expect(harness.session.status).toBe('connected');
   });
 });
+
+describe('RustDeskSession screenshots', () => {
+  async function connected(
+    config: Partial<RustDeskSessionConfig> = {},
+    info?: ReturnType<typeof peerInfoPayload>,
+  ): Promise<Harness> {
+    const harness = makeHarness({ config });
+    const promise = harness.session.connect();
+    completeFakeLogin(harness.connection, info);
+    await promise;
+    return harness;
+  }
+
+  function screenshotRequest(harness: Harness): {
+    display?: number;
+    sid?: string;
+  } {
+    const message = harness.connection.sent.find((value) =>
+      Boolean(value.screenshot_request),
+    );
+    if (!message?.screenshot_request) {
+      throw new Error('no screenshot request was sent');
+    }
+    return message.screenshot_request;
+  }
+
+  it('round-trips a protocol screenshot as a PNG Blob', async () => {
+    const harness = await connected();
+    const pending = harness.session.takeScreenshot();
+    await waitFor(() => harness.connection.sent.some((m) => m.screenshot_request), 1000);
+    const request = screenshotRequest(harness);
+    expect(request.display).toBe(0);
+    expect(request.sid).toBeTruthy();
+
+    const data = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
+    harness.connection.push({
+      screenshot_response: { sid: request.sid!, data },
+    });
+    const blob = await pending;
+    expect(blob.type).toBe('image/png');
+    expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual([
+      0x89, 0x50, 0x4e, 0x47,
+    ]);
+  });
+
+  it('maps peer messages and empty data to peer-error', async () => {
+    const harness = await connected();
+    const first = harness.session.takeScreenshot();
+    await waitFor(() => harness.connection.sent.some((m) => m.screenshot_request), 1000);
+    harness.connection.push({
+      screenshot_response: { sid: screenshotRequest(harness).sid!, msg: 'busy' },
+    });
+    await expect(first).rejects.toMatchObject({
+      code: 'peer-error',
+      message: 'busy',
+    });
+
+    const second = harness.session.takeScreenshot();
+    await waitFor(
+      () =>
+        harness.connection.sent.filter((m) => m.screenshot_request).length >= 2,
+      1000,
+    );
+    const requests = harness.connection.sent.filter((m) => m.screenshot_request);
+    const latest = requests.at(-1)!;
+    harness.connection.push({
+      screenshot_response: { sid: latest.screenshot_request!.sid!, data: new Uint8Array() },
+    });
+    await expect(second).rejects.toMatchObject({ code: 'peer-error' });
+  });
+
+  it('times out and cleans the pending request', async () => {
+    const harness = await connected();
+    await expect(
+      harness.session.takeScreenshot({ timeoutMs: 10 }),
+    ).rejects.toMatchObject({ code: 'timeout' });
+  });
+
+  it('rejects unsupported peers, missing sessions and bad displays', async () => {
+    const idle = makeHarness();
+    await expect(idle.session.takeScreenshot()).rejects.toMatchObject({
+      code: 'invalid-state',
+    });
+
+    const info = peerInfoPayload();
+    info.login_response!.peer_info!.version = '1.3.9';
+    const old = await connected({}, info);
+    expect(old.session.screenshotSupported).toBe(false);
+    await expect(old.session.takeScreenshot()).rejects.toMatchObject({
+      code: 'unsupported-version',
+    });
+
+    const harness = await connected();
+    expect(harness.session.screenshotSupported).toBe(true);
+    await expect(
+      harness.session.takeScreenshot({ display: 9 }),
+    ).rejects.toMatchObject({ code: 'invalid-config' });
+  });
+
+  it('resolves concurrent requests out of order', async () => {
+    const harness = await connected();
+    const first = harness.session.takeScreenshot();
+    const second = harness.session.takeScreenshot();
+    await waitFor(
+      () =>
+        harness.connection.sent.filter((m) => m.screenshot_request).length >= 2,
+      1000,
+    );
+    const requests = harness.connection.sent
+      .filter((m) => m.screenshot_request)
+      .map((m) => m.screenshot_request!);
+    harness.connection.push({
+      screenshot_response: { sid: requests[1]!.sid!, data: Uint8Array.from([2]) },
+    });
+    harness.connection.push({
+      screenshot_response: { sid: requests[0]!.sid!, data: Uint8Array.from([1]) },
+    });
+    expect(Array.from(new Uint8Array(await (await second).arrayBuffer()))).toEqual([2]);
+    expect(Array.from(new Uint8Array(await (await first).arrayBuffer()))).toEqual([1]);
+  });
+
+  it('rejects pending screenshots on disconnect and dispose', async () => {
+    const harness = await connected();
+    const first = harness.session.takeScreenshot();
+    await waitFor(() => harness.connection.sent.some((m) => m.screenshot_request), 1000);
+    harness.session.disconnect();
+    await expect(first).rejects.toMatchObject({ code: 'connection-lost' });
+
+    const secondHarness = await connected();
+    const second = secondHarness.session.takeScreenshot();
+    await waitFor(
+      () => secondHarness.connection.sent.some((m) => m.screenshot_request),
+      1000,
+    );
+    await secondHarness.session.dispose();
+    await expect(second).rejects.toMatchObject({ code: 'aborted' });
+  });
+});

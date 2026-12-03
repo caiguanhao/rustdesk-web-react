@@ -139,12 +139,31 @@ retry detail。UI 由 `tests/rustdesk-viewer.test.tsx` 的 error/disconnected/pa
 - 只有单屏：MVP 一次只捕获当前显示；`switchDisplay()` 是编程接口，无多屏 UI。
 - 没有远端光标绘制/音频/文件传输/聊天：规格明确不在 MVP。
 
+## 截图与录屏
+
+- viewer 里没有截图/录屏按钮：默认 `modules=[]`；即使传入模块，`controls` 默认
+  false（只注册 API）。需要内置按钮时 `createScreenshotModule({controls:true})` /
+  `createRecordingModule({controls:true})`，并确认 import 的是对应子路径。
+- 截图超时/返回 `unsupported-version`：协议截图要求对端 RustDesk ≥ 1.4.0；`auto`
+  会在仍 connected 且已有首帧时回退 canvas。`canvas` 截图是最近解码帧，标签页
+  隐藏/流暂停时可能不是最新画面。
+- 截图/录制按钮报 `capture-unavailable`：浏览器缺少 canvas 导出能力、
+  `MediaRecorder` 或 `canvas.captureStream`；旧版 Safari/受限 WebView 常见。换用
+  支持 MediaRecorder 的浏览器，或改用 `onCapture`/`onComplete` 由宿主接收数据。
+- 录制文件下载被浏览器拦截：异步 `<a download>` 可能不算用户手势；配置
+  `onComplete` 回调上传/保存，或让用户手动点击内置按钮。
+- 断开后录制丢失：headless（`controls:false`）且未配置 `onComplete` 时会丢弃；
+  配置回调或监听状态后自行 `stop()`。
+- 录制很长/分辨率中途变化：数据在内存累积，远端分辨率变化可能中断文件；建议
+  分段录制并停止后重新开始。
+
 ## React/SSR
 
 - StrictMode 双挂载：第一个 session 的 socket 会同步关闭，只保留第二个；Playwright
   有专门用例。看到一次短暂连接是预期。
 - SSR：viewer/hook 在 render 期间不创建 session/DOM，首屏 idle；样式属性输出需要
-  CSP `style-src-attr 'unsafe-inline'`。
+  CSP `style-src-attr 'unsafe-inline'`。模块 `setup()` 只在客户端 effect 中执行；
+  `controls:true` 的模块首屏渲染禁用占位，`getModuleApi()` 在水合后可用。
 - 配置字段（server/key/id/password/URL/quality/fallback/version）变化会重建
   session；`readOnly`/`disableClipboard` 实时生效不重连；`autoConnect` 只在创建时读取。
 - 卸载/换配置时 WebSocket、worker、定时器、监听器、IME textarea 应全部清理；

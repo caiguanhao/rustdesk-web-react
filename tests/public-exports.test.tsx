@@ -9,6 +9,11 @@ vi.mock('yuv-canvas', async () => import('./mocks/fake-yuv-canvas'));
 
 import * as root from '../src/index';
 import * as core from '../src/core';
+import * as capture from '../src/capture';
+import * as modules from '../src/react/modules';
+import * as recording from '../src/react/modules/recording';
+import * as screenshot from '../src/react/modules/screenshot';
+import pkg from '../package.json';
 import type {
   PeerInfo,
   RustDeskPasswordCredential,
@@ -138,5 +143,43 @@ describe('public exports', () => {
       privacyMode: false,
     };
     expect(peer.displays[0]?.width).toBe(1920);
+  });
+
+  it('keeps capture and module implementations out of the main entries', () => {
+    expect((root as Record<string, unknown>).createScreenshotModule).toBeUndefined();
+    expect((root as Record<string, unknown>).createRecordingModule).toBeUndefined();
+    expect((core as Record<string, unknown>).captureCanvas).toBeUndefined();
+    expect((core as Record<string, unknown>).CanvasRecorder).toBeUndefined();
+
+    expect(typeof capture.captureCanvas).toBe('function');
+    expect(typeof capture.CanvasRecorder).toBe('function');
+    expect(typeof capture.downloadBlob).toBe('function');
+    expect(typeof screenshot.createScreenshotModule).toBe('function');
+    expect(typeof recording.createRecordingModule).toBe('function');
+    expect(typeof modules.createScreenshotModule).toBe('function');
+    expect(typeof modules.createRecordingModule).toBe('function');
+  });
+
+  it('publishes the capture and module subpaths', () => {
+    expect(pkg.exports).toMatchObject({
+      '.': expect.any(Object),
+      './core': expect.any(Object),
+      './capture': {
+        types: './dist/capture.d.ts',
+        import: './dist/capture.js',
+      },
+      './modules': {
+        types: './dist/react/modules/index.d.ts',
+        import: './dist/react/modules/index.js',
+      },
+      './modules/screenshot': {
+        types: './dist/react/modules/screenshot.d.ts',
+        import: './dist/react/modules/screenshot.js',
+      },
+      './modules/recording': {
+        types: './dist/react/modules/recording.d.ts',
+        import: './dist/react/modules/recording.js',
+      },
+    });
   });
 });

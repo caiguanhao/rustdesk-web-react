@@ -3,7 +3,10 @@
 From the repository root, `npm run dev` starts this Vite app and (via `predev`)
 copies the VP9 assets to `demo/public/rustdesk-assets/`. Open the printed URL,
 fill the form and press Connect. The page embeds `<RustDeskViewer autoConnect />`;
-the viewer owns the canvas, overlays, toolbar and input wiring. The
+the viewer owns the canvas, overlays, toolbar and input wiring. The demo opts in to
+the screenshot/recording subpath modules with `controls: true`, so the toolbar also
+shows Screenshot/Record (both are absent unless a host imports/passes the modules).
+The
 viewer/protocol/renderer code is lazy-loaded after Connect, so the form itself
 stays light. A generated `<RustDeskViewer />` snippet at the bottom follows the
 selected credential mode.

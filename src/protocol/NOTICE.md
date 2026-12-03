@@ -34,6 +34,18 @@ unmodified apart from the provenance header.
 - `PublicKey.kx_version` (field 3), always sent as `0` to select the v1 key
   exchange scheme; zero is omitted on the wire.
 
+## Local modifications (P6)
+
+All additions are marked `P6 addition` in `message.ts`.
+
+- `ScreenshotRequest` (display field 1, sid field 2) and
+  `ScreenshotResponse` (sid field 1, msg field 2, data field 3), hand-written
+  in the same ts-proto style from the upstream `proto/message.proto`.
+- `Message.screenshot_request` (field 29) and
+  `Message.screenshot_response` (field 30). The fields are `undefined` by
+  default, so existing v1-encoded messages remain byte-identical; the v1
+  fixture compatibility test in `tests/protocol.test.ts` covers this.
+
 Defaults equal the protobuf zero value and are omitted when encoding, which is
 why v1-encoded messages remain byte-identical. Unknown fields are skipped by
 the generated decoders.

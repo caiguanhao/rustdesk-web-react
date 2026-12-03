@@ -68,7 +68,11 @@ export type RustDeskErrorCode =
   /** A required runtime asset (decoder worker/WASM, crypto library) failed to load. */
   | 'asset-load-failed'
   /** Reverse proxy/server rejected an oversized message (e.g. WebSocket 1009). */
-  | 'message-too-large';
+  | 'message-too-large'
+  /** Canvas capture, MediaRecorder or the download helper is unavailable. */
+  | 'capture-unavailable'
+  /** An extension module failed during setup, rendering or an internal call. */
+  | 'module-error';
 
 export class RustDeskError extends Error {
   // `declare` keeps the field type-only: the constructor assignment below is

@@ -41,6 +41,11 @@ test('embeds the viewer in a host page with host labels and styling', async ({
   await expect(
     page.getByRole('button', { name: 'Fullscreen' }),
   ).toBeEnabled();
+  // Capture modules are opt-in; the default viewer has no capture controls.
+  await expect(
+    page.getByRole('button', { name: 'Screenshot' }),
+  ).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Record' })).toHaveCount(0);
 
   // The host page around the viewer still works.
   await page.click('#host-button');

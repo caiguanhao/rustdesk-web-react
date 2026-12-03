@@ -13,19 +13,40 @@
 import {
   lazy,
   Suspense,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
 } from 'react';
 import type {
+  RustDeskViewerModule,
+  RustDeskViewerRef,
+} from 'rustdesk-web-react';
+import type {
   PeerInfo,
   RustDeskSessionConfig,
   RustDeskStatusEvent,
 } from 'rustdesk-web-react/core';
+import type { RecordingModuleApi } from 'rustdesk-web-react/modules/recording';
+import type { ScreenshotModuleApi } from 'rustdesk-web-react/modules/screenshot';
 
 const env = import.meta.env;
 const STATIC_DEMO = env.VITE_RD_STATIC_DEMO === '1';
 const STORAGE_KEY = 'rustdesk-web-react.demo.form.v1';
+const CAPTURE_STORAGE_KEY = 'rustdesk-web-react.demo.capture.v1';
+
+interface CapturePrefs {
+  screenshot: boolean;
+  recording: boolean;
+  /** Built-in viewer toolbar buttons; false = external demo buttons + API. */
+  builtInControls: boolean;
+}
+
+const DEFAULT_CAPTURE_PREFS: CapturePrefs = {
+  screenshot: true,
+  recording: true,
+  builtInControls: true,
+};
 /** Base-aware default so the Pages subpath loads the copied decoder assets. */
 const DEFAULT_ASSET_BASE = `${env.BASE_URL}rustdesk-assets/`;
 
@@ -51,6 +72,30 @@ const RustDeskViewer = lazy(() =>
     default: module.RustDeskViewer,
   })),
 );
+
+/** Demo form → dynamic subpath imports; unchecked modules stay unloaded. */
+async function loadCaptureModules(
+  prefs: CapturePrefs,
+): Promise<readonly RustDeskViewerModule<any>[]> {
+  const modules: RustDeskViewerModule<any>[] = [];
+  if (prefs.screenshot) {
+    const { createScreenshotModule } = await import(
+      'rustdesk-web-react/modules/screenshot'
+    );
+    modules.push(
+      createScreenshotModule({ controls: prefs.builtInControls }),
+    );
+  }
+  if (prefs.recording) {
+    const { createRecordingModule } = await import(
+      'rustdesk-web-react/modules/recording'
+    );
+    modules.push(
+      createRecordingModule({ controls: prefs.builtInControls }),
+    );
+  }
+  return modules;
+}
 
 function environmentDefaults(): FormValues {
   return {
@@ -123,6 +168,44 @@ function saveForm(values: FormValues): void {
   }
 }
 
+function loadCapturePrefs(): CapturePrefs {
+  if (STATIC_DEMO) return { ...DEFAULT_CAPTURE_PREFS };
+  try {
+    const raw = localStorage.getItem(CAPTURE_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_CAPTURE_PREFS };
+    const saved: unknown = JSON.parse(raw);
+    if (!saved || typeof saved !== 'object') {
+      return { ...DEFAULT_CAPTURE_PREFS };
+    }
+    const value = saved as Record<string, unknown>;
+    return {
+      screenshot:
+        typeof value.screenshot === 'boolean'
+          ? value.screenshot
+          : DEFAULT_CAPTURE_PREFS.screenshot,
+      recording:
+        typeof value.recording === 'boolean'
+          ? value.recording
+          : DEFAULT_CAPTURE_PREFS.recording,
+      builtInControls:
+        typeof value.builtInControls === 'boolean'
+          ? value.builtInControls
+          : DEFAULT_CAPTURE_PREFS.builtInControls,
+    };
+  } catch {
+    return { ...DEFAULT_CAPTURE_PREFS };
+  }
+}
+
+function saveCapturePrefs(prefs: CapturePrefs): void {
+  if (STATIC_DEMO) return;
+  try {
+    localStorage.setItem(CAPTURE_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Persistence is a convenience; never block the demo.
+  }
+}
+
 function normalized(values: FormValues): FormValues {
   return Object.fromEntries(
     FIELD_KEYS.map((field) => [field, values[field].trim()]),
@@ -139,11 +222,30 @@ function viewerExample(
   values: FormValues,
   mode: CredentialMode,
   hashCredential: HashCredential | null,
+  capturePrefs: CapturePrefs,
 ): string {
   const server = values.server || 'rd.example.com';
   const id = values.id || '123456789';
+  const moduleImports: string[] = [];
+  const moduleEntries: string[] = [];
+  const controlsOption = capturePrefs.builtInControls
+    ? 'controls: true'
+    : 'controls: false';
+  if (capturePrefs.screenshot) {
+    moduleImports.push(
+      "import { createScreenshotModule } from 'rustdesk-web-react/modules/screenshot';",
+    );
+    moduleEntries.push(`createScreenshotModule({ ${controlsOption} })`);
+  }
+  if (capturePrefs.recording) {
+    moduleImports.push(
+      "import { createRecordingModule } from 'rustdesk-web-react/modules/recording';",
+    );
+    moduleEntries.push(`createRecordingModule({ ${controlsOption} })`);
+  }
   const lines = [
     "import { RustDeskViewer } from 'rustdesk-web-react';",
+    ...moduleImports,
     '',
     'export function RemotePanel() {',
     '  return (',
@@ -185,6 +287,13 @@ function viewerExample(
     lines.push(
       `      assetBaseUrl={${JSON.stringify(values.assetBaseUrl)}}`,
     );
+  }
+  if (moduleEntries.length > 0) {
+    lines.push('      modules={[');
+    for (const entry of moduleEntries) {
+      lines.push(`        ${entry},`);
+    }
+    lines.push('      ]}');
   }
   lines.push('      autoConnect', '    />', '  );', '}', '');
   return lines.join('\n');
@@ -326,6 +435,14 @@ export function App() {
     useState<HashCredential | null>(null);
   const [hashLoading, setHashLoading] = useState(false);
   const [hashError, setHashError] = useState<string | null>(null);
+  const [capturePrefs, setCapturePrefs] =
+    useState<CapturePrefs>(loadCapturePrefs);
+  const [activeModules, setActiveModules] = useState<
+    readonly RustDeskViewerModule<any>[]
+  >([]);
+  const [modulesLoading, setModulesLoading] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const viewerRef = useRef<RustDeskViewerRef>(null);
   const [active, setActive] = useState<RustDeskSessionConfig | null>(null);
   const mode = STATIC_DEMO ? 'password' : modeFromValue(form.credentialMode);
   const passwordLabel = STATIC_DEMO
@@ -356,6 +473,17 @@ export function App() {
     setFormError(null);
     setHashCredential(null);
     setHashError(null);
+  };
+
+  const updateCapturePref = (
+    key: keyof CapturePrefs,
+    enabled: boolean,
+  ): void => {
+    setCapturePrefs((current) => {
+      const next = { ...current, [key]: enabled };
+      saveCapturePrefs(next);
+      return next;
+    });
   };
 
   const prepareHashCredential = async (): Promise<void> => {
@@ -425,6 +553,7 @@ export function App() {
 
   const connect = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    if (modulesLoading) return;
     const values = normalized(form);
     if (STATIC_DEMO) {
       values.credentialMode = 'password';
@@ -448,6 +577,7 @@ export function App() {
     setForm(values);
     setFormError(null);
     setHashError(null);
+    setCaptureError(null);
     setStatus({ status: 'connecting' });
     setPeerInfo(null);
     const decoderSimd = decoderSimdFromUrl();
@@ -462,7 +592,7 @@ export function App() {
       assetBaseUrl: optional(values.assetBaseUrl),
       ...(decoderSimd === undefined ? {} : { decoderSimd }),
     };
-    setActive(
+    const config: RustDeskSessionConfig =
       selectedMode === 'hash'
         ? {
             ...base,
@@ -476,17 +606,92 @@ export function App() {
             ...base,
             serverKey: optional(values.serverKey),
             password: password === '' ? undefined : password,
-          },
-    );
-    // The viewer's config snapshot keeps the credential; the form does not.
-    setPassword('');
+          };
+    const prefs = { ...capturePrefs };
+    setModulesLoading(true);
+    setActiveModules([]);
+    void (async () => {
+      try {
+        const modules = await loadCaptureModules(prefs);
+        setActiveModules(modules);
+        setActive(config);
+        // The viewer's config snapshot keeps the credential; the form does not.
+        setPassword('');
+      } catch (error) {
+        setStatus({ status: 'idle' });
+        setFormError(
+          error instanceof Error
+            ? `Failed to load capture modules: ${error.message}`
+            : 'Failed to load capture modules.',
+        );
+      } finally {
+        setModulesLoading(false);
+      }
+    })();
   };
 
   const closeViewer = (): void => {
     setActive(null);
+    setActiveModules([]);
+    setCaptureError(null);
     setHashCredential(null);
     setHashError(null);
     setPassword('');
+  };
+
+  const captureErrorMessage = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
+
+  const downloadCapture = async (blob: Blob): Promise<void> => {
+    // Demonstrates the low-level `./capture` subpath as a lazy chunk.
+    const { downloadBlob } = await import('rustdesk-web-react/capture');
+    const mime = blob.type.split(';', 1)[0] ?? '';
+    const extension =
+      mime === 'video/mp4'
+        ? 'mp4'
+        : mime.startsWith('video/')
+          ? 'webm'
+          : mime === 'image/jpeg'
+            ? 'jpg'
+            : 'png';
+    downloadBlob(blob, `rustdesk-demo-${Date.now()}.${extension}`);
+  };
+
+  const takeExternalScreenshot = async (): Promise<void> => {
+    setCaptureError(null);
+    try {
+      const api =
+        viewerRef.current?.getModuleApi<ScreenshotModuleApi>('screenshot');
+      if (!api) throw new Error('Screenshot module is not ready yet.');
+      await downloadCapture(await api.capture());
+    } catch (error) {
+      setCaptureError(captureErrorMessage(error));
+    }
+  };
+
+  const startExternalRecording = (): void => {
+    setCaptureError(null);
+    try {
+      const api =
+        viewerRef.current?.getModuleApi<RecordingModuleApi>('recording');
+      if (!api) throw new Error('Recording module is not ready yet.');
+      api.start();
+    } catch (error) {
+      setCaptureError(captureErrorMessage(error));
+    }
+  };
+
+  const stopExternalRecording = async (): Promise<void> => {
+    setCaptureError(null);
+    try {
+      const api =
+        viewerRef.current?.getModuleApi<RecordingModuleApi>('recording');
+      if (!api) throw new Error('Recording module is not ready yet.');
+      const blob = await api.stop();
+      if (blob) await downloadCapture(blob);
+    } catch (error) {
+      setCaptureError(captureErrorMessage(error));
+    }
   };
 
   return (
@@ -523,12 +728,54 @@ export function App() {
             fallback={<p className="demo-note">Loading viewer…</p>}
           >
             <RustDeskViewer
+              ref={viewerRef}
               {...active}
               autoConnect
+              modules={activeModules}
               onStatusChange={setStatus}
               onPeerInfo={setPeerInfo}
             />
           </Suspense>
+          {!capturePrefs.builtInControls &&
+          (capturePrefs.screenshot || capturePrefs.recording) ? (
+            <div className="demo-actions" data-demo-external-capture="">
+              {capturePrefs.screenshot ? (
+                <button
+                  id="rd-external-screenshot"
+                  type="button"
+                  className="demo-button secondary"
+                  onClick={() => void takeExternalScreenshot()}
+                >
+                  Screenshot (external)
+                </button>
+              ) : null}
+              {capturePrefs.recording ? (
+                <>
+                  <button
+                    id="rd-external-record"
+                    type="button"
+                    className="demo-button secondary"
+                    onClick={startExternalRecording}
+                  >
+                    Start recording (external)
+                  </button>
+                  <button
+                    id="rd-external-stop"
+                    type="button"
+                    className="demo-button secondary"
+                    onClick={() => void stopExternalRecording()}
+                  >
+                    Stop and download
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+          {captureError ? (
+            <p className="demo-error" role="alert">
+              {captureError}
+            </p>
+          ) : null}
         </section>
       ) : (
         <form className="demo-form" onSubmit={connect}>
@@ -707,6 +954,70 @@ export function App() {
             value={form.id}
             onChange={(value) => update('id', value)}
           />
+          <div
+            className="demo-field"
+            role="group"
+            aria-label="Capture modules"
+          >
+            <span>Capture modules (viewer toolbar)</span>
+            <div className="demo-radio-group">
+              <label className="demo-radio">
+                <input
+                  id="rd-module-screenshot"
+                  type="checkbox"
+                  checked={capturePrefs.screenshot}
+                  onChange={(event) =>
+                    updateCapturePref('screenshot', event.target.checked)
+                  }
+                />
+                Screenshot (protocol-first, canvas fallback)
+              </label>
+              <label className="demo-radio">
+                <input
+                  id="rd-module-recording"
+                  type="checkbox"
+                  checked={capturePrefs.recording}
+                  onChange={(event) =>
+                    updateCapturePref('recording', event.target.checked)
+                  }
+                />
+                Recording (video-only, MediaRecorder)
+              </label>
+            </div>
+            <span className="demo-field-hint">
+              Separate opt-in subpath modules. Unchecked modules are not
+              imported into the page.
+            </span>
+          </div>
+          <div
+            className="demo-field"
+            role="radiogroup"
+            aria-label="Capture controls"
+          >
+            <span>Capture controls</span>
+            <div className="demo-radio-group">
+              <label className="demo-radio">
+                <input
+                  type="radio"
+                  name="rd-capture-ui"
+                  value="builtin"
+                  checked={capturePrefs.builtInControls}
+                  onChange={() => updateCapturePref('builtInControls', true)}
+                />
+                Built-in viewer toolbar buttons
+              </label>
+              <label className="demo-radio">
+                <input
+                  type="radio"
+                  name="rd-capture-ui"
+                  value="external"
+                  checked={!capturePrefs.builtInControls}
+                  onChange={() => updateCapturePref('builtInControls', false)}
+                />
+                External demo buttons (headless module API)
+              </label>
+            </div>
+          </div>
           {STATIC_DEMO ? null : (
             <DemoField
               id="rd-asset-base"
@@ -724,8 +1035,13 @@ export function App() {
           ) : null}
 
           <div className="demo-actions">
-            <button id="rd-connect" type="submit" className="demo-button">
-              Connect
+            <button
+              id="rd-connect"
+              type="submit"
+              className="demo-button"
+              disabled={modulesLoading}
+            >
+              {modulesLoading ? 'Loading modules…' : 'Connect'}
             </button>
             <span className="demo-note">
               {STATIC_DEMO
@@ -739,7 +1055,7 @@ export function App() {
       <section className="demo-code-panel">
         <h2>Example: &lt;RustDeskViewer /&gt;</h2>
         <pre className="demo-code">
-          <code>{viewerExample(form, mode, hashCredential)}</code>
+          <code>{viewerExample(form, mode, hashCredential, capturePrefs)}</code>
         </pre>
         <p className="demo-note">
           {STATIC_DEMO

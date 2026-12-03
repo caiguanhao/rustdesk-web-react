@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
-import { createRef, type RefObject } from 'react';
+import {
+  StrictMode,
+  createRef,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import {
   act,
   cleanup,
@@ -22,6 +27,16 @@ import {
   type RustDeskViewerProps,
   type RustDeskViewerRef,
 } from '../src/react/RustDeskViewer';
+import { createRecordingModule } from '../src/react/modules/recording';
+import {
+  createScreenshotModule,
+  type ScreenshotModuleApi,
+} from '../src/react/modules/screenshot';
+import type {
+  RustDeskViewerModule,
+  RustDeskViewerModuleProps,
+  RustDeskViewerRuntime,
+} from '../src/react/modules/types';
 import { RustDeskError } from '../src/session/errors';
 import type { PeerInfo } from '../src/session/peer-info';
 import type { PermissionEvent } from '../src/session/permissions';
@@ -568,5 +583,193 @@ describe('RustDeskViewer', () => {
     );
     ref.current!.focusKeyboard();
     expect(focusIme).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RustDeskViewer extension modules', () => {
+  it('does not render capture controls by default', () => {
+    renderViewer({ autoConnect: false });
+    expect(screen.queryByRole('button', { name: 'Screenshot' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record' })).toBeNull();
+  });
+
+  it('registers a headless module without changing the toolbar', async () => {
+    const { ref } = renderViewer({
+      autoConnect: false,
+      modules: [createScreenshotModule()],
+    });
+    expect(screen.queryByRole('button', { name: 'Screenshot' })).toBeNull();
+    await waitFor(() =>
+      expect(
+        ref.current?.getModuleApi<ScreenshotModuleApi>('screenshot'),
+      ).toBeDefined(),
+    );
+    expect(
+      typeof ref.current?.getModuleApi<ScreenshotModuleApi>('screenshot')?.capture,
+    ).toBe('function');
+  });
+
+  it('renders disabled placeholders for controls:true modules before setup', async () => {
+    renderViewer({
+      autoConnect: false,
+      modules: [
+        createScreenshotModule({ controls: true }),
+        createRecordingModule({ controls: true }),
+      ],
+    });
+    const screenshot = await screen.findByRole('button', { name: 'Screenshot' });
+    const recording = await screen.findByRole('button', { name: 'Record' });
+    expect((screenshot as HTMLButtonElement).disabled).toBe(true);
+    expect((recording as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('runs custom modules with toolbar/overlay slots and exposes their API', async () => {
+    const setup = vi.fn((runtime: RustDeskViewerRuntime) => ({
+      api: { ping: () => runtime.getTargetId() },
+    }));
+    const Toolbar = ({
+      api,
+    }: RustDeskViewerModuleProps<{ ping(): string }>) => (
+      <button type="button" data-testid="ping">
+        {api ? 'Ping ready' : 'Ping loading'}
+      </button>
+    );
+    const Overlay = () => <span data-testid="ping-overlay">overlay</span>;
+    const module: RustDeskViewerModule<{ ping(): string }> = {
+      id: 'ping',
+      setup,
+      Toolbar,
+      Overlay,
+    };
+
+    const { ref } = renderViewer({ autoConnect: false, modules: [module] });
+    expect(await screen.findByText('Ping ready')).toBeTruthy();
+    expect(screen.getByTestId('ping-overlay')).toBeTruthy();
+    expect(setup).toHaveBeenCalledTimes(1);
+    expect(ref.current?.getModuleApi<{ ping(): string }>('ping')?.ping()).toBe(
+      '123456789',
+    );
+  });
+
+  it('does not re-setup modules when only the array identity changes', async () => {
+    const setup = vi.fn(() => ({ api: { ok: true } }));
+    const module: RustDeskViewerModule<{ ok: boolean }> = { id: 'once', setup };
+    const { rerender } = render(
+      <RustDeskViewer
+        {...BASE_PROPS}
+        autoConnect={false}
+        modules={[module]}
+      />,
+    );
+    await waitFor(() => expect(setup).toHaveBeenCalledTimes(1));
+    rerender(
+      <RustDeskViewer
+        {...BASE_PROPS}
+        autoConnect={false}
+        modules={[module]}
+      />,
+    );
+    await waitFor(() => expect(setup).toHaveBeenCalledTimes(1));
+  });
+
+  it('uses the first descriptor for duplicate module ids', async () => {
+    const first = vi.fn(() => ({ api: {} }));
+    const second = vi.fn(() => ({ api: {} }));
+    render(
+      <RustDeskViewer
+        {...BASE_PROPS}
+        autoConnect={false}
+        modules={[
+          { id: 'dup', setup: first },
+          { id: 'dup', setup: second },
+        ]}
+      />,
+    );
+    await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it('reports setup failures and keeps the viewer usable', async () => {
+    const onError = vi.fn();
+    renderViewer({
+      autoConnect: false,
+      onError,
+      modules: [
+        {
+          id: 'bad',
+          setup: () => {
+            throw new Error('setup boom');
+          },
+        },
+      ],
+    });
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'module-error' });
+    expect(await screen.findByRole('alert')).toBeTruthy();
+  });
+
+  it('isolates module render errors behind the boundary', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const preventJsdomError = (event: ErrorEvent): void => {
+      event.preventDefault();
+    };
+    window.addEventListener('error', preventJsdomError);
+    const onError = vi.fn();
+    const Boom = (): ReactNode => {
+      throw new Error('render boom');
+    };
+    try {
+      const { container } = renderViewer({
+        autoConnect: false,
+        onError,
+        modules: [{ id: 'boom', Toolbar: Boom }],
+      });
+      await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'module-error' });
+      expect(container.querySelector('[data-rustdesk-viewer]')).not.toBeNull();
+    } finally {
+      window.removeEventListener('error', preventJsdomError);
+      consoleError.mockRestore();
+    }
+  });
+
+  it('rebuilds module registrations under StrictMode double mount', async () => {
+    const setup = vi.fn(() => ({ api: { ok: true } }));
+    const module: RustDeskViewerModule<{ ok: boolean }> = { id: 'strict', setup };
+    const ref = createRef<RustDeskViewerRef>();
+    render(
+      <StrictMode>
+        <RustDeskViewer
+          {...BASE_PROPS}
+          autoConnect={false}
+          modules={[module]}
+          ref={ref}
+        />
+      </StrictMode>,
+    );
+    await waitFor(() =>
+      expect(ref.current?.getModuleApi<{ ok: boolean }>('strict')).toBeDefined(),
+    );
+    expect(setup.mock.calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('keeps overlay modules and their API when the toolbar is hidden', async () => {
+    const module: RustDeskViewerModule<{ ok: boolean }> = {
+      id: 'overlay-only',
+      setup: () => ({ api: { ok: true } }),
+      Overlay: () => <span data-testid="overlay-only">overlay</span>,
+    };
+    const { ref } = renderViewer({
+      autoConnect: false,
+      showToolbar: false,
+      modules: [module],
+    });
+    expect(await screen.findByTestId('overlay-only')).toBeTruthy();
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    await waitFor(() =>
+      expect(
+        ref.current?.getModuleApi<{ ok: boolean }>('overlay-only'),
+      ).toBeDefined(),
+    );
   });
 });
